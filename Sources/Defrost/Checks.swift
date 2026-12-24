@@ -1,0 +1,245 @@
+import AppKit
+import DefrostCore
+import SwiftUI
+
+/// `Defrost --selftest`: tries the process and job controls on throwaway processes of its own.
+/// It never touches audio, Stage Manager, displays or anything the user is running.
+@MainActor
+enum SelfTest {
+    static func run() async -> Bool {
+        var good = true
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : "  (\(detail))")"); if !ok { good = false } }
+
+        /// For things not every Mac has.
+        func skip(_ name: String, _ why: String) { print("SKIP  \(name)  (\(why))") }
+
+        // A busy process to slow, pause and quit. On an overloaded Mac it gets only part of a core, so the checks compare
+        // before with after instead of asking for a fixed amount.
+        let yes = Process(); yes.executableURL = URL(fileURLWithPath: "/usr/bin/yes"); yes.standardOutput = FileHandle(forWritingAtPath: "/dev/null")
+        try! yes.run()
+        let pid = yes.processIdentifier
+        let monitor = Monitor(store: Store(writes: false))
+        let sampler = SystemSampler()
+        func cpu() async -> Double {
+            _ = await sampler.sample(); try? await Task.sleep(for: .seconds(1.5))
+            return await sampler.sample()?.procs.first { $0.pid == pid }?.cpu ?? 0
+        }
+        /// Percent of a performance core used over 1.5 s. Slowed jobs should be kept off those, even when their CPU% stays high.
+        func fastCores() async -> Double {
+            func seconds() -> Double {
+                var r = rusage_info_v6(), tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+                _ = withUnsafeMutablePointer(to: &r) { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) } }
+                return Double(r.ri_user_ptime + r.ri_system_ptime) * Double(tb.numer) / Double(tb.denom) / 1e9
+            }
+            let a = seconds(); try? await Task.sleep(for: .seconds(1.5)); return (seconds() - a) / 1.5 * 100
+        }
+        let normal = await cpu(), fastBefore = await fastCores()
+        check("sampler sees a busy process", normal > 15, "\(Int(normal))%")
+        var p = await sampler.info(pid)!; p.exec = executablePath(pid); p.cpu = normal
+        monitor.request(.slow, p)
+        let slowed = await cpu(), fastSlowed = await fastCores()
+        check("slow down keeps it off the performance cores", monitor.isHeld(pid)?.slowed == true && fastBefore > 15 && fastSlowed < fastBefore / 10, "performance cores \(Int(fastBefore))% → \(Int(fastSlowed))%, all cores \(Int(normal))% → \(Int(slowed))%")
+        monitor.request(.normal, p)
+        let fastBack = await fastCores()
+        check("undo slow down", monitor.isHeld(pid) == nil && fastBack > 15, "performance cores \(Int(fastBack))%")
+        monitor.request(.pause, p)
+        check("pause asks first", monitor.pending != nil && monitor.isHeld(pid) == nil)
+        monitor.pending?.run(); monitor.pending = nil
+        let paused = await cpu()
+        check("pause", monitor.isHeld(pid)?.paused == true && paused < 1, "\(Int(paused))%")
+        monitor.stop()
+        let resumed = await cpu()
+        check("quitting Defrost resumes paused jobs", resumed > 15, "\(Int(resumed))%")
+        var wrong = p; wrong.exec = "/usr/bin/something-else"
+        monitor.request(.slow, wrong)
+        check("refuses a reused process id", monitor.isHeld(pid) == nil)
+        monitor.request(.quit, p); monitor.pending?.run(); monitor.pending = nil
+        for _ in 0..<20 where yes.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        check("quit", !yes.isRunning)
+
+        // Whole apps: a busy tool of our own, seen and slowed as one line
+        let pair = (0..<2).map { _ in let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/yes"); p.standardOutput = FileHandle(forWritingAtPath: "/dev/null"); try! p.run(); return p }
+        _ = await sampler.sample(); try? await Task.sleep(for: .seconds(1.5))
+        let look = await sampler.sample()
+        let both = look?.apps.first { a in pair.allSatisfy { a.pids.contains($0.processIdentifier) } }
+        check("adds an app's processes up", (both?.cpu ?? 0) > 30 && both?.pids.count == 2, both.map { "\($0.name): \(Int($0.cpu))% in \($0.pids.count) processes" } ?? "not grouped")
+        if let both, let look {
+            monitor.loadSample(reading: look.reading, live: [], procs: look.procs, table: look.table, apps: look.apps, findings: [], issues: [], held: [], events: [])
+            check("can slow it, but not restart it", monitor.canSlow(both) && !monitor.canRestart(both))
+            monitor.slow(both)
+            check("slows all of its processes", pair.allSatisfy { monitor.isHeld($0.processIdentifier)?.slowed == true })
+            monitor.unslow(both)
+            check("and sets them back", monitor.held.isEmpty)
+            monitor.makePlan()
+            let mine = monitor.plan?.first { $0.id == "slow:yes" }
+            check("the Defrost plan finds it, and changes nothing yet", mine?.on == true && monitor.held.isEmpty, "\(monitor.plan?.count ?? 0) in the plan")
+            check("nothing that can lose work starts ticked", (monitor.plan ?? []).allSatisfy { !$0.on || !$0.title.hasPrefix("Force") })
+            monitor.plan = monitor.plan?.filter { $0.id == "slow:yes" }
+            monitor.runPlan()
+            for _ in 0..<30 where monitor.defrosting { try? await Task.sleep(for: .milliseconds(100)) }
+            check("carries the plan out", pair.allSatisfy { monitor.isHeld($0.processIdentifier)?.slowed == true }, monitor.toast?.message ?? "")
+            monitor.release(monitor.held)
+            check("undoes it as a group", monitor.held.isEmpty)
+            let mac = look.apps.filter { $0.kind == .macOS }
+            check("leaves every part of macOS alone", !mac.isEmpty && mac.allSatisfy { !monitor.canSlow($0) && !monitor.canRestart($0) }, "\(mac.count) parts")
+            let session = AppUsage(id: "/System/Library/CoreServices/loginwindow.app", name: "loginwindow", kind: .macOS, bundlePath: "/System/Library/CoreServices/loginwindow.app")
+            let refused = await Actions.restart(session, force: true)
+            check("refuses to restart loginwindow", !refused.ok, refused.message)
+        }
+        pair.forEach { $0.terminate() }
+
+        // A throwaway app that saves nothing, to restart
+        await throwawayApp(check)
+
+        // A throwaway launchd job to switch off and on
+        let label = "local.defrost.selftest", folder = FileManager.default.temporaryDirectory.appending(path: "defrost-selftest-\(getpid())")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "\(label).plist")
+        let plist: [String: Any] = ["Label": label, "ProgramArguments": ["/bin/sleep", "300"], "RunAtLoad": true]
+        try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: file)
+        let on = await Actions.setJob(label, on: true, plistPath: file.path)
+        let running = await Shell.run("/bin/launchctl", ["list"])
+        check("job on", on.ok && Launchctl.parseList(running.out)[label]?.pid != nil, on.message)
+        let off = await Actions.setJob(label, on: false, plistPath: file.path)
+        let after = await Shell.run("/bin/launchctl", ["list"]), disabled = await Shell.run("/bin/launchctl", ["print-disabled", "gui/\(getuid())"])
+        check("job off, and stays off", off.ok && Launchctl.parseList(after.out)[label] == nil && Launchctl.parseDisabled(disabled.out).contains(label), off.message)
+        _ = await Shell.run("/bin/launchctl", ["enable", "gui/\(getuid())/\(label)"])
+        try? FileManager.default.removeItem(at: folder)
+
+        // Read-only checks against the real machine
+        let ark = await Shell.run("/bin/launchctl", ["print", "gui/\(getuid())/com.rogueamoeba.arkaudiod"])
+        if FileManager.default.fileExists(atPath: "/Library/LaunchAgents/com.rogueamoeba.arkaudiod.plist") { check("audio helper job exists under the name Defrost restarts", ark.ok) }
+        else { skip("audio helper", "no Rogue Amoeba audio app here") }
+        for n in ["coreaudiod", "Dock", "WindowManager"] { let found = await Actions.pid(of: n); check("finds \(n)", found != nil) }
+        let slice = await LogReader().next()
+        check("reads the system log", slice.complete, "\(slice.pings) pings, \(slice.fences) stalls, \(slice.switches.count) switches in \(Int(slice.minutes * 60)) s")
+        let w = await WindowState.probe()
+        check("window list", w.total > 0, "\(w.total) windows in \(Int(w.answerMs)) ms")
+        check("displays", !Displays.read().isEmpty, Displays.read().map { "\($0.name) \(String(format: "%.1f", $0.megapixels)) MP\($0.canLower ? ", can go 1x" : "")" }.joined(separator: "; "))
+        let smooth = SmoothnessTest(); smooth.start(seconds: 3)
+        while smooth.running { try? await Task.sleep(for: .milliseconds(200)) }
+        check("smoothness test hears every display", smooth.results.count == NSScreen.screens.count && smooth.results.allSatisfy { $0.expected > 60 },
+              smooth.results.map { "\($0.name) \($0.missed)/\($0.expected)" }.joined(separator: ", "))
+        // macOS only marks an app as stuck once it ignores a real click or key press, so a hang can't be staged here without taking over the keyboard.
+        check("can ask macOS which apps are stuck", AppContext.canSeeHangs, "\(AppContext.read(windows: [:], jobs: [:], paused: []).hung.count) right now")
+        let states = await Actions.jobStates()
+        check("lists background jobs", states.contains { !$0.system } && !states.contains { $0.id.hasPrefix("com.apple.") }, "\(states.count) jobs, \(states.filter(\.running).count) running, \(states.filter(\.failing).count) ended with an error")
+        let real = await sampler.sample()
+        check("reads memory and graphics per app", (real?.apps.contains { $0.memMB > 200 } ?? false) && !Totals.gpuSeconds().isEmpty, "\(real?.apps.count ?? 0) apps from \(real?.table.count ?? 0) processes, graphics for \(Totals.gpuSeconds().count)")
+        let reports = await monitor.store.systemReports()
+        if reports.isEmpty { skip("macOS's own reports", "there are none") } else { check("reads macOS's own reports", true, "\(reports.count) reports") }
+        let history = await monitor.store.appMinutes(since: Date().addingTimeInterval(-86400), cores: 16, who: [:])
+        let ranked = LookBack.rank(history)
+        if history.count < 30 { skip("ranks the last 24 hours", "only \(history.count) minutes recorded so far") }
+        else { check("ranks the last 24 hours", !ranked.suspects.isEmpty, "\(ranked.slow) slow of \(ranked.slow + ranked.calm) minutes, first: \(ranked.suspects.first?.name ?? "")") }
+        let past = await monitor.store.vitals(since: Date().addingTimeInterval(-86400))
+        if FileManager.default.fileExists(atPath: Store.freezeWatch.path) { check("reads FreezeWatch history", !past.isEmpty, "\(past.count) minutes") }
+        else { skip("FreezeWatch history", "FreezeWatch isn't installed") }
+        print(good ? "All checks passed." : "Some checks failed.")
+        return good
+    }
+
+    /// Builds a tiny app in a temporary folder and restarts it politely.
+    private static func throwawayApp(_ check: (String, Bool, String) -> Void) async {
+        let app = FileManager.default.temporaryDirectory.appending(path: "DefrostDummy-\(getpid()).app"), bin = app.appending(path: "Contents/MacOS")
+        defer { try? FileManager.default.removeItem(at: app) }
+        try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let info: [String: Any] = ["CFBundleIdentifier": "local.defrost.dummy", "CFBundleName": "DefrostDummy", "CFBundleExecutable": "Defrost", "CFBundlePackageType": "APPL", "LSUIElement": true]
+        try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appending(path: "Contents/Info.plist"))
+        guard let me = executablePath(getpid()), (try? FileManager.default.copyItem(atPath: me, toPath: bin.appending(path: "Defrost").path)) != nil else { check("throwaway app", false, "couldn't make one"); return }
+        _ = await Shell.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
+        func running() -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: "local.defrost.dummy").first { !$0.isTerminated } }
+        func open(_ arguments: [String]) async -> NSRunningApplication? {
+            let c = NSWorkspace.OpenConfiguration(); c.activates = false; c.arguments = arguments; c.createsNewApplicationInstance = true
+            _ = try? await NSWorkspace.shared.openApplication(at: app, configuration: c)
+            for _ in 0..<40 where running() == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            return running()
+        }
+        guard let first = await open(["--dummy"]) else { check("throwaway app", false, "didn't open"); return }
+        try? await Task.sleep(for: .seconds(1))
+        let path = first.bundleURL?.path
+        let usage = AppUsage(id: path ?? "", name: "DefrostDummy", kind: .agent, bundlePath: path), was = first.processIdentifier
+        let r = await Actions.restart(usage, force: false)
+        check("restarts an app", r.ok && running() != nil && running()?.processIdentifier != was, r.message)
+        running()?.forceTerminate()
+        for _ in 0..<30 where running() != nil { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+}
+
+/// `Defrost --snapshot <folder>`: draws the interface to image files, with live data and with a made-up bad day.
+@MainActor
+enum Snapshots {
+    static func write(to folder: URL) async {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let live = Monitor(store: Store(writes: false))
+        live.viewers = 1
+        live.start()
+        try? await Task.sleep(for: .seconds(14))
+        await live.runCheckup()
+        await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 400, height: 0), folder.appending(path: "panel-live.png"), dark: true)
+        for p in Page.allCases {
+            live.page = p
+            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: [.overview, .stage, .apps, .checkup].contains(p) ? 1100 : 760),
+                       folder.appending(path: "page-\(p.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")).png"), dark: true)
+        }
+        let busiest = Set(live.weighing.prefix(2).map(\.id))
+        await save(ScrollView { AppsPage(open: busiest).padding(20) }.background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: 900), folder.appending(path: "page-apps-open.png"), dark: true)
+        await save(ScrollView { AppsPage(range: .week).padding(20) }.background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: 1000), folder.appending(path: "page-apps-week.png"), dark: false)
+        live.page = .overview
+        await save(DashboardView().environment(live), CGSize(width: 940, height: 660), folder.appending(path: "dashboard-light.png"), dark: false)
+        let bad = badDay()
+        await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-bad-day.png"), dark: true)
+        if let i = bad.issues.first {
+            await save(BannerView(severity: i.severity, title: i.title, detail: i.detail, fix: i.fixes.first, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample.png"), dark: true)
+        }
+        bad.makePlan()
+        await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-plan.png"), dark: true)
+        bad.plan = nil
+        await save(PageView(page: .apps).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 820), folder.appending(path: "page-apps-sample.png"), dark: true)
+        await save(DashboardView().environment(bad), CGSize(width: 980, height: 700), folder.appending(path: "dashboard-sample.png"), dark: false)
+        bad.request(.restartArk)
+        await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-question.png"), dark: false)
+    }
+
+    /// Invented apps and numbers, to see how the panel looks when things go wrong.
+    private static func badDay() -> Monitor {
+        let m = Monitor(store: Store(writes: false)), now = Date()
+        var engine = RuleEngine(), culprits = CulpritEngine(), readings: [Reading] = [], issues: [Issue] = [], findings: [Finding] = []
+        func proc(_ pid: Int32, _ path: String, _ cpu: Double, _ mem: Double, _ from: Int32 = 1) -> ProcInfo {
+            var p = ProcInfo(pid: pid, ppid: from, uid: getuid(), cpuSeconds: 0, rssMB: mem / 2, path: path, cpu: cpu); p.exec = path
+            p.totals = ProcInfo.Totals(footprintMB: mem); return p
+        }
+        let procs = [proc(900, "/Applications/Terminal.app/Contents/MacOS/Terminal", 3, 300), proc(901, "/b/exporter", 846, 2900, 900), proc(902, "/b/trainer", 472, 6100, 900), proc(904, "/usr/local/bin/python3", 98, 700, 900),
+                     proc(905, "/x/arkaudiod", 71, 60), proc(906, "/Applications/Photo Studio.app/Contents/MacOS/Photo Studio", 12, 9200), proc(907, "/Applications/Cleaner.app/Contents/Helpers/Cleaner Monitor", 118, 240)]
+        let regular: Set<String> = ["/Applications/Terminal.app", "/Applications/Photo Studio.app"]
+        var apps: [AppUsage] = []
+        for i in 0..<120 {
+            var r = Reading(date: now.addingTimeInterval(Double(i - 119) * 10)); let t = Double(i) / 119
+            r.cores = 16; r.ramMB = 49152; r.load1 = 18 + 130 * t * t + 6 * sin(Double(i) / 3); r.memFree = 60 - 45 * t; r.swapMB = 900 + 9000 * t; r.gpu = 50 + 20 * sin(Double(i) / 9)
+            r.windowServer = 55 + 20 * t; r.coreaudiod = 22 + 10 * sin(Double(i) / 5); r.arkaudiod = 71; r.windows = 812; r.memPressure = t > 0.8 ? 2 : 1
+            apps = AppGrouper.group(procs, regular: regular, front: 900, hung: i > 100 ? [906] : [])
+            findings = culprits.evaluate(apps, at: r.date, cores: r.cores, ramMB: r.ramMB)
+            readings.append(r); issues = engine.evaluate(r, apps: apps, findings: findings)
+        }
+        let r = readings.last!
+        m.loadSample(reading: r, live: readings, procs: procs.sorted { $0.cpu > $1.cpu }, table: Dictionary(uniqueKeysWithValues: procs.map { ($0.pid, $0) }),
+                     apps: apps.sorted { $0.impact(cores: 16, ramMB: r.ramMB) > $1.impact(cores: 16, ramMB: r.ramMB) }, findings: findings, issues: issues,
+                     held: [HeldProcess(pid: 904, path: "", name: "python3", paused: false, slowed: true)], events: [])
+        return m
+    }
+
+    private static func save(_ view: some View, _ size: CGSize, _ url: URL, dark: Bool) async {
+        let host = NSHostingView(rootView: view)
+        let w = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: max(size.height, 100)), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        w.isReleasedWhenClosed = false
+        w.contentView = host
+        w.setContentSize(size.height > 0 ? size : host.fittingSize)
+        try? await Task.sleep(for: .seconds(size.height > 900 ? 3 : 1))
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        w.close()
+    }
+}

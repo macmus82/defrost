@@ -1,0 +1,95 @@
+# Defrost
+
+**A macOS menu bar app that finds whatever is slowing your Mac down, says why in plain words, and fixes it in a click or two.**
+
+Activity Monitor gives you a long list of processes and leaves the rest to you. Defrost adds up each app with all its helpers, tells you which one is the problem and why, and offers the mildest fix that helps.
+
+- **It judges every app by the same rules.** There is no list of known offenders.
+- **Nothing happens behind your back.** The Defrost button shows a plan, and you tick what should happen.
+- **Nothing leaves your Mac.** There is no network code in it, no account and no analytics.
+- **Light:** about 1% of one core and 30 MB in the background, measured on an M4 Max.
+
+| When your Mac struggles | The plan |
+|---|---|
+| <img src="docs/panel-sample-bad-day.png" width="400" alt="Panel listing five problems, each with a fix button"> | <img src="docs/panel-sample-plan.png" width="400" alt="Plan with four fixes ticked and a forced restart left unticked"> |
+
+<sub>All pictures show made-up apps and numbers.</sub>
+
+## What it watches
+
+| Area | What Defrost looks at |
+|---|---|
+| **Every app** | CPU, memory, graphics, disk and wake-ups, with all helper processes added up, and whether it has stopped responding. Helpers too short-lived to show up in any list are counted too |
+| **The whole Mac** | Load, memory pressure, swap, heat, free disk space, window drawing |
+| **Audio** | `coreaudiod`, audio dropouts, virtual devices running at needlessly high sample rates, and the Rogue Amoeba helper if you have it |
+| **Stage Manager** | How long every switch takes: typical, slow, worst |
+| **The past** | Which programs were busier in the minutes when the Mac was slow, over 24 hours or 7 days |
+| **Checkup** | Crash and overuse reports from macOS, background jobs, Intel apps, system extensions, uptime |
+
+![Apps page: every app ranked by impact, with a reason next to the heavy ones](docs/page-apps-sample.png)
+
+## What it can do
+
+- **Defrost:** makes a list of fixes for what's wrong right now. Anything that could cost you unsaved work starts unticked.
+- **Slow down** an app or a process. It keeps running, but only on the efficiency cores. You can undo it.
+- **Pause, quit or restart** an app or a process. Pausing can be undone too.
+- **Keep an app slow** whenever it isn't in front.
+- **Restart** macOS audio, the Dock or Stage Manager when they are stuck.
+- **Turn background jobs off and on.**
+- **Autopilot**, off by default: restarts a stuck audio helper and slows heavy background jobs during a severe overload. You can set quiet hours in which it does nothing.
+
+## What it never does
+
+- Slow, pause or quit parts of macOS. The only exceptions are the restart buttons for audio, the Dock and Stage Manager.
+- Touch an app you marked as protected, unless you do it by hand.
+- Stop an app by force, unless you agreed to it. When a forced restart was agreed to because the app was stuck, Defrost checks again first, and asks politely if the app has recovered.
+- Ask for your password, except when you restart macOS audio. That is a system service, and macOS shows the password window itself.
+
+These rules live in [`Policy.swift`](Sources/DefrostCore/Policy.swift) and are covered by tests.
+
+## Install
+
+You need macOS 15 or later and Xcode or its command line tools with Swift 6 (`xcode-select --install`). It was built and tested on macOS 27 with Apple silicon.
+
+```bash
+git clone https://github.com/macmus82/defrost.git
+cd defrost
+scripts/build.sh --install
+```
+
+This builds the app, puts it in `~/Applications` and opens it. Run it again to update.
+
+There is no download, because the app isn't signed with an Apple developer certificate and macOS would block it. An app you build yourself opens normally.
+
+**To remove it:** undo anything you slowed down, turn off "Open at login" in its settings, quit it, then delete `~/Applications/Defrost.app` and `~/Library/Application Support/Defrost`.
+
+## Limits
+
+- **"Not responding" can miss an app.** It uses a macOS call that only reports an app after it ignores a click or key press. An app that hangs unnoticed in the background isn't reported.
+- **Some numbers are missing for macOS services.** Memory, disk and wake-ups can only be read for your own processes.
+- **"Busier when slow" is a hint.** It shows what happened at the same time, not what caused it.
+- **The thresholds come from one 16-core Mac.** The overload limits scale with your number of cores. The others are in [`Rules.swift`](Sources/DefrostCore/Rules.swift) and [`Apps.swift`](Sources/DefrostCore/Apps.swift).
+- **A few readings use undocumented macOS features**, such as the "not responding" check. A macOS update can break them.
+
+## Privacy
+
+Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, and what it did. It never records window titles or contents. **Look through those files before you share them**, because app names and paths can say a lot about you.
+
+## Works with FreezeWatch
+
+[FreezeWatch](https://github.com/macmus82/freezewatch) is a separate set of scripts that logs what your Mac is doing every minute. If it's installed, Defrost uses its logs for older history and adds a "Mark lag" button. Defrost works without it.
+
+## Working on it
+
+```bash
+swift test                                                       # parsing, grouping, warning rules, safety policy
+scripts/build.sh                                                 # builds build/Defrost.app
+build/Defrost.app/Contents/MacOS/Defrost --selftest              # tries every control on throwaway processes
+build/Defrost.app/Contents/MacOS/Defrost --snapshot <folder>     # draws every screen to image files
+```
+
+`Sources/DefrostCore` holds the logic, without side effects. `Sources/Defrost` holds the app: reading the system, acting on it, and the interface. The self-test never touches your own apps, audio or displays. The pictures it draws of live pages show your real apps; only the ones with `sample` in the name are made up.
+
+## License
+
+[MIT](LICENSE)

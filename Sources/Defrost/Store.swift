@@ -1,0 +1,187 @@
+import DefrostCore
+import Foundation
+
+struct TimelineEvent: Codable, Identifiable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable { case problem, cleared, action, note }
+    var id = UUID()
+    var date: Date
+    var kind: Kind
+    var title: String
+    var detail: String
+}
+
+/// Something Defrost slowed down or paused, kept so that it can always be undone.
+struct HeldProcess: Codable, Hashable, Identifiable, Sendable {
+    var pid: Int32
+    var path: String
+    var name: String
+    var paused: Bool
+    var slowed: Bool
+    /// The app it belongs to, so that an app with thirty helpers shows as one line.
+    var app: String? = nil
+    var id: Int32 { pid }
+}
+
+struct Settings: Codable, Equatable {
+    var notify = true
+    var showLoad = false
+    var hotkey = false
+    var autoRestartArk = false
+    var autoCalm = false
+    var quiet = QuietHours()
+    var hiddenTips: Set<String> = []
+    /// Apps never touched automatically or by the Defrost button.
+    var protected: Set<String> = []
+    /// Apps you don't want to hear about.
+    var ignored: Set<String> = []
+    /// Apps kept slow whenever they aren't in front, by id.
+    var calm: Set<String> = []
+
+    init() {}
+    // Missing keys fall back to defaults, so adding a setting later doesn't wipe the others.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func get(_ k: CodingKeys, _ v: Bool) -> Bool { (try? c.decode(Bool.self, forKey: k)) ?? v }
+        notify = get(.notify, true); showLoad = get(.showLoad, false); hotkey = get(.hotkey, false)
+        autoRestartArk = get(.autoRestartArk, false); autoCalm = get(.autoCalm, false); quiet = (try? c.decode(QuietHours.self, forKey: .quiet)) ?? QuietHours()
+        func set(_ k: CodingKeys, _ v: Set<String>) -> Set<String> { (try? c.decode(Set<String>.self, forKey: k)) ?? v }
+        hiddenTips = set(.hiddenTips, []); protected = set(.protected, []); ignored = set(.ignored, []); calm = set(.calm, [])
+    }
+}
+
+struct MinuteRecord: Codable, Sendable {
+    var date: Date
+    var load: Double, ws: Double, coreaudiod: Double, ark: Double, gpu: Double, swapMB: Double
+    var fences: Double, windows: Int, answerMs: Double, ownCPU: Double
+}
+
+final class Store: @unchecked Sendable {
+    static let folder = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Defrost")
+    static let freezeWatch = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/FreezeWatch")
+    private let queue = DispatchQueue(label: "defrost.store", qos: .utility)
+    /// Off in screenshot and self-test runs, so they never write into the real history.
+    let writes: Bool
+
+    init(writes: Bool) {
+        self.writes = writes
+        if writes { try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true) }
+    }
+
+    private func load<T: Decodable>(_ type: T.Type, _ file: String) -> T? {
+        (try? Data(contentsOf: Self.folder.appending(path: file))).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+    private func save<T: Encodable>(_ v: T, _ file: String) {
+        guard writes, let d = try? JSONEncoder().encode(v) else { return }
+        queue.async { try? d.write(to: Self.folder.appending(path: file), options: .atomic) }
+    }
+
+    static var isFirstLaunch: Bool { !FileManager.default.fileExists(atPath: folder.appending(path: "settings.json").path) }
+
+    /// Waits for pending writes. Used when the app quits.
+    func flush() { queue.sync {} }
+
+    func loadSettings() -> Settings { load(Settings.self, "settings.json") ?? Settings() }
+    func saveSettings(_ s: Settings) { save(s, "settings.json") }
+    func loadHeld() -> [HeldProcess] { load([HeldProcess].self, "held.json") ?? [] }
+    func saveHeld(_ h: [HeldProcess]) { save(h, "held.json") }
+    func loadSwitches() -> [StageSwitch] { load([StageSwitch].self, "switches.json") ?? [] }
+    func saveSwitches(_ s: [StageSwitch]) { save(s, "switches.json") }
+
+    func append<T: Encodable>(_ v: T, to file: String) {
+        guard writes, var d = try? JSONEncoder().encode(v) else { return }
+        d.append(10)
+        queue.async {
+            let url = Self.folder.appending(path: file)
+            if let h = try? FileHandle(forWritingTo: url) { defer { try? h.close() }; _ = try? h.seekToEnd(); try? h.write(contentsOf: d) }
+            else { try? d.write(to: url) }
+        }
+    }
+
+    private static let day: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
+    }()
+
+    func append(_ m: AppMinute) { append(m, to: "apps-\(Self.day.string(from: m.date)).jsonl") }
+
+    /// Minutes of app history. Before Defrost kept its own, FreezeWatch's process list fills in; `who` maps its
+    /// process names to apps that are running now.
+    func appMinutes(since: Date, cores: Int, who: [String: (key: String, name: String)]) async -> [AppMinute] {
+        await Task.detached(priority: .utility) {
+            var own: [AppMinute] = [], d = since
+            var days: [String] = []
+            while d <= Date().addingTimeInterval(86400) { days.append(Self.day.string(from: d)); d = Calendar.current.date(byAdding: .day, value: 1, to: d)! }
+            for day in days { own += self.lines(AppMinute.self, Self.folder.appending(path: "apps-\(day).jsonl")).filter { $0.date >= since } }
+            let end = own.first?.date ?? Date()
+            guard since < end.addingTimeInterval(-120) else { return own }
+            var old: [AppMinute] = []
+            let minute = DateFormatter(); minute.locale = Locale(identifier: "en_US_POSIX"); minute.dateFormat = "yyyy-MM-dd HH:mm"
+            for day in days {
+                guard let v = try? String(contentsOf: Self.freezeWatch.appending(path: "vitals-\(day).log"), encoding: .utf8),
+                      let p = try? String(contentsOf: Self.freezeWatch.appending(path: "procs-\(day).csv"), encoding: .utf8) else { continue }
+                var rows: [Substring: [String: AppMinute.Row]] = [:]
+                for line in p.split(separator: "\n") {
+                    let f = line.split(separator: ",")
+                    guard f.count == 5, let cpu = Double(f[3]), let mem = Double(f[4]) else { continue }
+                    let n = String(f[2]), app = n.range(of: " Helper").map { String(n[..<$0.lowerBound]) } ?? n, w = who[n] ?? who[app] ?? (app, app)
+                    var r = rows[f[0]]?[w.key] ?? AppMinute.Row(key: w.key, name: w.name, cpu: 0, mem: 0, gpu: 0, disk: 0)
+                    r.cpu += cpu; r.mem += mem; rows[f[0], default: [:]][w.key] = r
+                }
+                for line in v.split(separator: "\n") {
+                    let m = line.prefix(16)
+                    guard let at = minute.date(from: String(m)), at >= since, at < end, let r = rows[m], let x = Vitals.parse(line) else { continue }
+                    old.append(AppMinute(date: at, slow: LookBack.isSlow(loadPerCore: x.load1 / Double(max(cores, 1)), fencesPerMinute: x.fences, pingsPerMinute: x.pings, memPressure: 1), rows: Array(r.values)))
+                }
+            }
+            return old + own
+        }.value
+    }
+
+    /// macOS's own crash, hang and "used too much" reports.
+    func systemReports() async -> [SystemReport] {
+        await Task.detached(priority: .utility) {
+            ["/Library/Logs/DiagnosticReports", NSHomeDirectory() + "/Library/Logs/DiagnosticReports"].flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] }.compactMap(SystemReport.parse)
+        }.value
+    }
+
+    func append(_ m: MinuteRecord) { append(m, to: "minutes-\(Self.day.string(from: m.date)).jsonl") }
+
+    private func lines<T: Decodable>(_ type: T.Type, _ url: URL) -> [T] {
+        guard let d = try? Data(contentsOf: url) else { return [] }
+        let dec = JSONDecoder()
+        return d.split(separator: 10).compactMap { try? dec.decode(type, from: $0) }
+    }
+
+    func loadEvents() -> [TimelineEvent] { Array(lines(TimelineEvent.self, Self.folder.appending(path: "events.jsonl")).suffix(500)) }
+
+    /// History before Defrost existed comes from FreezeWatch's logs.
+    func vitals(since: Date) async -> [Vitals] {
+        await Task.detached(priority: .utility) {
+            var out: [Vitals] = [], d = since
+            let cal = Calendar.current
+            while d <= Date().addingTimeInterval(86400) {
+                let url = Self.freezeWatch.appending(path: "vitals-\(Self.day.string(from: d)).log")
+                if let data = try? Data(contentsOf: url) {
+                    out += String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap(Vitals.parse).filter { $0.date >= since }
+                }
+                d = cal.date(byAdding: .day, value: 1, to: d)!
+            }
+            return out
+        }.value
+    }
+
+    /// Keeps 30 days of minute records and the last 500 timeline entries.
+    func tidy(events: [TimelineEvent]) {
+        guard writes else { return }
+        queue.async {
+            let fm = FileManager.default, cutoff = Date().addingTimeInterval(-30 * 86400)
+            for f in (try? fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            where (f.lastPathComponent.hasPrefix("minutes-") || f.lastPathComponent.hasPrefix("apps-")) && f.pathExtension == "jsonl" {
+                if let m = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, m < cutoff { try? fm.removeItem(at: f) }
+            }
+            let enc = JSONEncoder(), url = Self.folder.appending(path: "events.jsonl")
+            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 1_000_000 {
+                try? events.compactMap { try? enc.encode($0) }.map { $0 + [10] }.reduce(Data(), +).write(to: url, options: .atomic)
+            }
+        }
+    }
+}
