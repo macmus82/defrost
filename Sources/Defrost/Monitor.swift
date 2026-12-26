@@ -3,7 +3,7 @@ import DefrostCore
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview = "Overview", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs"
+    case overview = "Overview", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
     case audio = "Audio", stage = "Stage Manager", displays = "Displays", timeline = "Timeline", settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
@@ -17,6 +17,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .displays: "display.2"
         case .timeline: "clock"
         case .jobs: "gearshape.2"
+        case .caches: "archivebox"
         case .settings: "slider.horizontal.3"
         }
     }
@@ -93,12 +94,20 @@ final class Monitor {
     private(set) var ownCPU = 0.0
     private(set) var lastLog: LogSlice?
     private(set) var trial: DisplayTrial?
+    private(set) var caches: [CacheItem] = []
+    private(set) var cacheSamples: [CacheSample] = []
+    private(set) var cachesAt: Date?
+    private(set) var measuringCaches = false
+    /// The item being emptied now.
+    private(set) var clearing: String?
+    var cachePicks: Set<String> = []
     var toast: Toast?
     var pending: Pending?
     var page: Page = .overview
     var settings: Settings { didSet { if settings != oldValue { store.saveSettings(settings); onSettings?(); refreshTips() } } }
 
     @ObservationIgnored let store: Store
+    @ObservationIgnored var cacheRoots = CacheDisk.roots
     @ObservationIgnored var onStatus: (() -> Void)?
     @ObservationIgnored var onSettings: (() -> Void)?
     @ObservationIgnored var openDashboard: ((Page) -> Void)?
@@ -134,6 +143,7 @@ final class Monitor {
         settings = store.loadSettings()
         events = store.loadEvents()
         switches = store.loadSwitches()
+        cacheSamples = store.loadCacheSamples()
         held = store.loadHeld().filter { executablePath($0.pid) == $0.path }
     }
 
@@ -188,6 +198,14 @@ final class Monitor {
                 while !Task.isCancelled {
                     guard let self else { return }
                     await self.runCheckup()
+                    try? await Task.sleep(for: .seconds(6 * 3600))
+                }
+            },
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(90))
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    await self.measureCaches()
                     try? await Task.sleep(for: .seconds(6 * 3600))
                 }
             },
@@ -383,6 +401,7 @@ final class Monitor {
         switch fix {
         case .showApps: openDashboard?(.apps)
         case .showProcesses: openDashboard?(.processes)
+        case .showCaches: openDashboard?(.caches)
         case .showStorage: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
         case .showAudio: openDashboard?(.audio)
         case .showStage: openDashboard?(.stage)
@@ -433,7 +452,7 @@ final class Monitor {
                 let got = await AudioProbe.setRate(uid: uid, to: 48_000)
                 r = got == 48_000 ? ActionResult(ok: true, message: "\(name) now runs at 48 kHz.")
                     : ActionResult(ok: false, message: "\(name) didn't accept 48 kHz. Change it in Loopback instead.")
-            case .calmHeavyJobs, .slowApp, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage: r = ActionResult(ok: true, message: "")
+            case .calmHeavyJobs, .slowApp, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches: r = ActionResult(ok: true, message: "")
             }
             busy.remove(fix)
             finish(fix.info.title, r)
@@ -721,7 +740,8 @@ final class Monitor {
         add("reports", often.isEmpty ? .ok : .tip, often.isEmpty ? "No app keeps getting into trouble" : "\(often.count) program\(often.count == 1 ? "" : "s") keep\(often.count == 1 ? "s" : "") getting into trouble",
             often.isEmpty ? "macOS filed no more than two reports about any program in the last 7 days." : "macOS filed at least three reports about each in the last 7 days. The list is below.")
 
-        if let free = r.diskFreeGB { let low = free < max(20, r.diskTotalGB * 0.08); add("disk", low ? .warning : .ok, low ? "The disk is getting full" : "Enough disk space", "\(Int(free)) of \(Int(r.diskTotalGB)) GB is free.", low ? [.showStorage] : []) }
+        if let free = r.diskFreeGB { let low = free < max(20, r.diskTotalGB * 0.08); add("disk", low ? .warning : .ok, low ? "The disk is getting full" : "Enough disk space", "\(Int(free)) of \(Int(r.diskTotalGB)) GB is free.", low ? [.showCaches, .showStorage] : []) }
+        if cachesAt != nil { let mb = cacheTotal, much = mb > 20 * 1024; add("caches", much ? .tip : .ok, much ? "Caches take up a lot of space" : "Caches are a normal size", "\(CulpritEngine.gb(mb)) in all." + (much ? " Apps make them again when needed, so clearing them frees space for a while. It doesn't make a Mac with a free disk faster." : ""), much ? [.showCaches] : []) }
         let up = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 / 86400
         add("uptime", up > 14 ? .tip : .ok, up > 14 ? "Not restarted for \(Int(up)) days" : "Restarted recently", up > 14 ? "Small leaks in macOS and in apps add up. A restart clears them all at once." : "The Mac has been on for \(up < 2 ? "\(Int(up * 24)) hours" : "\(Int(up)) days").")
         add("swap", r.swapMB > r.ramMB * 0.25 ? .warning : .ok, r.swapMB > r.ramMB * 0.25 ? "A lot of memory is swapped to disk" : "Memory is fine", "\(CulpritEngine.gb(r.swapMB)) swapped, \(Int(r.memFree))% of memory free.", r.swapMB > r.ramMB * 0.25 ? [.showApps] : [])
@@ -741,6 +761,65 @@ final class Monitor {
         if !AppContext.canSeeHangs { add("hangs", .tip, "Defrost can't see stuck apps on this version of macOS", "Everything else works.") }
         checkup = out.sorted { $0.severity > $1.severity }
         checkedAt = Date()
+    }
+
+    // MARK: Caches. They're measured every 6 hours, and cleared only when you ask.
+
+    var cacheTotal: Double { caches.map(\.mb).reduce(0, +) }
+    var pickedCaches: [CacheItem] { caches.filter { cachePicks.contains($0.id) && $0.canClear } }
+    var cacheGrowth: (since: Date, mb: [String: Double])? { CacheSample.growth(cacheSamples, now: caches, at: Date()) }
+    private func isProtected(_ i: CacheItem) -> Bool { settings.protected.contains { i.owners.contains(CacheCatalog.plain($0)) || i.id.hasPrefix(CacheCatalog.plain($0)) } }
+
+    func measureCaches() async {
+        guard !measuringCaches, clearing == nil else { return }
+        measuringCaches = true
+        defer { measuringCaches = false }
+        let first = cachesAt == nil, known = Set(caches.map(\.id)), found = await CacheDisk.measure(cacheRoots)
+        caches = CacheDisk.mark(found, await CacheDisk.running())
+        cachesAt = Date()
+        // What you ticked or unticked stays that way.
+        cachePicks.formUnion(caches.filter { (first || !known.contains($0.id)) && $0.routine && $0.mb >= 10 && !isProtected($0) }.map(\.id))
+        noteCacheSizes()
+    }
+
+    /// Looks again at what is in use, without measuring.
+    func recheckCaches() async { let r = await CacheDisk.running(); if clearing == nil { caches = CacheDisk.mark(caches, r) } }
+
+    private func noteCacheSizes() {
+        let s = CacheSample(date: Date(), mb: cacheTotal.rounded(), items: Dictionary(caches.filter { $0.mb >= 10 }.map { ($0.id, $0.mb.rounded()) }, uniquingKeysWith: { a, _ in a }))
+        cacheSamples.append(s)
+        store.append(s, to: "caches.jsonl")
+    }
+
+    func requestClearCaches() {
+        let list = pickedCaches
+        guard !list.isEmpty, clearing == nil else { return }
+        let mb = list.map(\.mb).reduce(0, +), notes = list.filter { !$0.routine }.map { "\($0.name): \($0.note ?? "")" }
+        pending = Pending(title: "Clear up to \(CulpritEngine.gb(mb)) from \(list.count) cache\(list.count == 1 ? "" : "s")?",
+                          message: "They're deleted right away, not moved to the Trash. The apps make them again, so they may start slower the first time. Logins and settings aren't in here." + (notes.isEmpty ? "" : "\n" + notes.joined(separator: "\n")),
+                          button: "Clear", destructive: true) { [weak self] in Task { await self?.clearCaches(list) } }
+    }
+
+    func clearCaches(_ list: [CacheItem]) async {
+        guard clearing == nil else { return }
+        clearing = list.first?.name ?? ""
+        var freed = 0.0, done: [String] = [], skipped: [String] = [], partly: [String] = []
+        for i in list {
+            clearing = i.name
+            // An app may have been opened since the list was drawn, or while the one before was being cleared.
+            guard let now = CacheDisk.mark([i], await CacheDisk.running()).first, now.canClear else { skipped.append(i.name); continue }
+            let r = await CacheDisk.clear(i, cacheRoots)
+            freed += r.freed
+            if r.refused || r.left > 0 { partly.append(i.name) } else { done.append(i.name) }
+            if let n = caches.firstIndex(where: { $0.id == i.id }) { caches[n].mb = max(0, caches[n].mb - r.freed) }
+        }
+        clearing = nil
+        noteCacheSizes()
+        var text = "Cleared \(CulpritEngine.gb(freed)) from \(done.count + partly.count) cache\(done.count + partly.count == 1 ? "" : "s")."
+        if !skipped.isEmpty { text += " Left alone because in use: \(skipped.joined(separator: ", "))." }
+        if !partly.isEmpty { text += " Some files couldn't be deleted: \(partly.joined(separator: ", "))." }
+        finish("Clear caches", ActionResult(ok: skipped.isEmpty && partly.isEmpty, message: text))
+        await recheckCaches()
     }
 
     // MARK: Displays. A change undoes itself after 15 seconds unless it's kept, like in System Settings.
@@ -769,6 +848,10 @@ final class Monitor {
     }
 
     // MARK: Fixed states for screenshots
+
+    func loadSample(caches: [CacheItem], samples: [CacheSample]) {
+        self.caches = caches; cacheSamples = samples; cachesAt = Date(); cachePicks = Set(caches.filter { $0.routine && $0.mb >= 10 }.map(\.id))
+    }
 
     func loadSample(reading: Reading, live: [Reading], procs: [ProcInfo], table: [Int32: ProcInfo], apps: [AppUsage], findings: [Finding], issues: [Issue], held: [HeldProcess], events: [TimelineEvent]) {
         self.reading = reading; self.live = live; self.procs = procs; self.table = table; self.apps = apps; self.findings = findings; self.issues = issues; self.held = held; self.events = events

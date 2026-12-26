@@ -16,6 +16,15 @@ if arguments.contains("--selftest") {
     w.orderBack(nil)
     DispatchQueue.global().asyncAfter(deadline: .now() + 90) { exit(0) }
     app.run()
+} else if let i = arguments.firstIndex(of: "--measure"), arguments.count > i + 1 {
+    // Opened with `open`, macOS judges the app by itself instead of by the terminal. If this hangs, macOS is asking for
+    // permission, and the last line of the file is the folder it's asking about.
+    app.setActivationPolicy(.prohibited)
+    FileManager.default.createFile(atPath: arguments[i + 1], contents: nil)
+    let out = FileHandle(forWritingAtPath: arguments[i + 1])!
+    CacheDisk.trace = { p in try? out.seek(toOffset: 0); try? out.write(contentsOf: Data((p + "\n").utf8)); try? out.truncate(atOffset: UInt64(p.utf8.count + 1)) }
+    Task { @MainActor in let c = await CacheDisk.measure(CacheDisk.roots); CacheDisk.trace?("done: \(c.count) caches, \(Int(c.map(\.mb).reduce(0, +))) MB"); exit(0) }
+    app.run()
 } else if let i = arguments.firstIndex(of: "--snapshot"), arguments.count > i + 1 {
     app.setActivationPolicy(.accessory)
     let folder = URL(fileURLWithPath: arguments[i + 1])

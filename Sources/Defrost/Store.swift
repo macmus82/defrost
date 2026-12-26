@@ -143,6 +143,9 @@ final class Store: @unchecked Sendable {
         }.value
     }
 
+    /// Sizes of the caches over the last 90 days.
+    func loadCacheSamples() -> [CacheSample] { lines(CacheSample.self, Self.folder.appending(path: "caches.jsonl")).filter { $0.date > Date().addingTimeInterval(-90 * 86400) } }
+
     func append(_ m: MinuteRecord) { append(m, to: "minutes-\(Self.day.string(from: m.date)).jsonl") }
 
     private func lines<T: Decodable>(_ type: T.Type, _ url: URL) -> [T] {

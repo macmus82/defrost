@@ -24,6 +24,7 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 | **Audio** | `coreaudiod`, audio dropouts, virtual devices running at needlessly high sample rates, and the Rogue Amoeba helper if you have it |
 | **Stage Manager** | How long every switch takes: typical, slow, worst |
 | **The past** | Which programs were busier in the minutes when the Mac was slow, over 24 hours or 7 days |
+| **Caches** | How much space every app and developer tool keeps in caches, how it grew, and what is in use right now. Measured every 6 hours |
 | **Checkup** | Crash and overuse reports from macOS, background jobs, Intel apps, system extensions, uptime |
 
 ![Apps page: every app ranked by impact, with a reason next to the heavy ones](docs/page-apps-sample.png)
@@ -36,13 +37,18 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Keep an app slow** whenever it isn't in front.
 - **Restart** macOS audio, the Dock or Stage Manager when they are stuck.
 - **Turn background jobs off and on.**
+- **Clear caches** of the apps and tools you tick: web caches inside apps, compiled graphics code, and downloads of uv, npm, Homebrew, Go, Xcode and others.
 - **Autopilot**, off by default: restarts a stuck audio helper and slows heavy background jobs during a severe overload. You can set quiet hours in which it does nothing.
+
+![Caches page: a chart of the total size, then each app and tool with its size and a tick box](docs/page-caches-sample.png)
 
 ## What it never does
 
 - Slow, pause or quit parts of macOS. The only exceptions are the restart buttons for audio, the Dock and Stage Manager.
 - Touch an app you marked as protected, unless you do it by hand.
 - Stop an app by force, unless you agreed to it. When a forced restart was agreed to because the app was stuck, Defrost checks again first, and asks politely if the app has recovered.
+- Clear a cache by itself, or one that is in use. Everything it clears is ticked and confirmed by you, and checked again right before.
+- Touch logins, cookies, website data or macOS's own caches. Folders it doesn't recognize, downloaded AI models and test browsers never start ticked.
 - Ask for your password, except when you restart macOS audio. That is a system service, and macOS shows the password window itself.
 
 These rules live in [`Policy.swift`](Sources/DefrostCore/Policy.swift) and are covered by tests.
@@ -69,11 +75,13 @@ There is no download, because the app isn't signed with an Apple developer certi
 - **Some numbers are missing for macOS services.** Memory, disk and wake-ups can only be read for your own processes.
 - **"Busier when slow" is a hint.** It shows what happened at the same time, not what caused it.
 - **The thresholds come from one 16-core Mac.** The overload limits scale with your number of cores. The others are in [`Rules.swift`](Sources/DefrostCore/Rules.swift) and [`Apps.swift`](Sources/DefrostCore/Apps.swift).
+- **Clearing a cache can free less than it says.** Some tools share files between their cache and your projects, and those stay on the disk as long as a project uses them.
+- **Caches of macOS and of sandboxed apps aren't counted.** Sandboxed apps include most from the App Store. Looking into those folders makes macOS ask for permission, and Defrost doesn't need it.
 - **A few readings use undocumented macOS features**, such as the "not responding" check. A macOS update can break them.
 
 ## Privacy
 
-Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, and what it did. It never records window titles or contents. **Look through those files before you share them**, because app names and paths can say a lot about you.
+Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, sizes of caches, and what it did. It never records window titles or contents. **Look through those files before you share them**, because app names and paths can say a lot about you.
 
 ## Works with FreezeWatch
 
@@ -82,13 +90,14 @@ Defrost stores its settings and history in `~/Library/Application Support/Defros
 ## Working on it
 
 ```bash
-swift test                                                       # parsing, grouping, warning rules, safety policy
+swift test                                                       # parsing, grouping, caches, warning rules, safety policy
 scripts/build.sh                                                 # builds build/Defrost.app
 build/Defrost.app/Contents/MacOS/Defrost --selftest              # tries every control on throwaway processes
 build/Defrost.app/Contents/MacOS/Defrost --snapshot <folder>     # draws every screen to image files
+open -n build/Defrost.app --args --measure <file>                # measures caches; stops at a folder if macOS asks for permission
 ```
 
-`Sources/DefrostCore` holds the logic, without side effects. `Sources/Defrost` holds the app: reading the system, acting on it, and the interface. The self-test never touches your own apps, audio or displays. The pictures it draws of live pages show your real apps; only the ones with `sample` in the name are made up.
+`Sources/DefrostCore` holds the logic, without side effects. `Sources/Defrost` holds the app: reading the system, acting on it, and the interface. The self-test never touches your own apps, caches, audio or displays. The pictures it draws of live pages show your real apps; only the ones with `sample` in the name are made up.
 
 ## License
 

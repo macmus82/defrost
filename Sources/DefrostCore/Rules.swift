@@ -123,7 +123,7 @@ public struct RuleEngine: Sendable {
 
         // Storage. macOS needs room for swap and temporary files.
         if let free = r.diskFreeGB, let since = holds("disk", free < min(limits.diskWarningGB, max(r.diskTotalGB * 0.05, 5)), for: 0, now: now) {
-            add("disk", free < 5 ? .critical : .warning, "The disk is almost full", "\(Int(free)) GB is free. macOS slows down when it can't make room for swap and temporary files.", [.showStorage], since)
+            add("disk", free < 5 ? .critical : .warning, "The disk is almost full", "\(Int(free)) GB is free. macOS slows down when it can't make room for swap and temporary files.", [.showCaches, .showStorage], since)
         }
 
         // Heat

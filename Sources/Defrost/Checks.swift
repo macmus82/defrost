@@ -91,6 +91,9 @@ enum SelfTest {
         // A throwaway app that saves nothing, to restart
         await throwawayApp(check)
 
+        // A made-up home folder with caches to clear, and things next to them that must survive
+        await throwawayCaches(check)
+
         // A throwaway launchd job to switch off and on
         let label = "local.defrost.selftest", folder = FileManager.default.temporaryDirectory.appending(path: "defrost-selftest-\(getpid())")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -139,6 +142,51 @@ enum SelfTest {
         return good
     }
 
+    /// Clears caches in a folder of its own. The real ones are only measured.
+    private static func throwawayCaches(_ check: (String, Bool, String) -> Void) async {
+        let fm = FileManager.default
+        guard let tmp = CacheDisk.real(fm.temporaryDirectory.path) else { check("throwaway caches", false, "no temporary folder"); return }
+        let base = tmp + "/defrost-caches-\(getpid())", home = base + "/home", outside = base + "/outside"
+        defer { try? fm.removeItem(atPath: base) }
+        func put(_ path: String, _ kb: Int = 2048) { try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true); fm.createFile(atPath: path, contents: Data(repeating: 7, count: kb * 1024)) }
+        let caches = home + "/Library/Caches", chat = home + "/Library/Application Support/Selftest Chat"
+        put(outside + "/precious"); put(home + "/Documents/letter")
+        put(caches + "/local.defrost.one/deep/er/file"); put(caches + "/local.defrost.busy/file"); put(caches + "/com.apple.selftest/file"); put(caches + "/selftest-odd/file")
+        put(chat + "/Cache/Cache_Data/f"); put(chat + "/Local Storage/login"); put(chat + "/Cookies"); put(home + "/Library/Application Support/Selftest Game/Cache/savegame")
+        put(home + "/go/pkg/mod/pkg/file"); chmod(home + "/go/pkg/mod/pkg/file", 0o444); chmod(home + "/go/pkg/mod/pkg", 0o555)
+        try? fm.createSymbolicLink(atPath: caches + "/local.defrost.one/link", withDestinationPath: outside)
+        try? fm.createSymbolicLink(atPath: caches + "/local.defrost.link", withDestinationPath: outside)
+        let m = Monitor(store: Store(writes: false)); m.cacheRoots = CacheRoots(home: home, system: nil)
+        // Another program keeps this file open
+        let reader = Process(); reader.executableURL = URL(fileURLWithPath: "/usr/bin/tail"); reader.arguments = ["-f", caches + "/local.defrost.busy/file"]; reader.standardOutput = FileHandle(forWritingAtPath: "/dev/null"); try? reader.run()
+        defer { reader.terminate() }
+        try? await Task.sleep(for: .milliseconds(500))
+        await m.measureCaches()
+        func item(_ end: String) -> CacheItem? { m.caches.first { $0.paths.contains { $0.hasSuffix(end) } } }
+        check("finds caches", item("local.defrost.one") != nil && item("Selftest Chat/Cache") != nil && item("go/pkg/mod") != nil, "\(m.caches.count) found")
+        check("sees which cache is in use", item("local.defrost.busy")?.usedBy.isEmpty == false && item("local.defrost.one")?.usedBy == [], item("local.defrost.busy")?.usedBy.joined(separator: ", ") ?? "not found")
+        check("a game's own Cache folder isn't taken for one, nor is a link", item("Selftest Game/Cache") == nil && item("local.defrost.link") == nil, "")
+        check("unknown folders start unticked", item("selftest-odd").map { !m.cachePicks.contains($0.id) } ?? false, "")
+        m.requestClearCaches()
+        check("nothing ticked, nothing asked", m.pending == nil, "")
+        m.cachePicks = Set(m.caches.map(\.id))   // these are too small to start ticked
+        m.requestClearCaches()
+        check("clearing asks first", m.pending != nil && fm.fileExists(atPath: caches + "/local.defrost.one/deep/er/file"), ""); m.pending = nil
+        await m.clearCaches(m.caches)   // everything, also what the page wouldn't let you tick
+        func there(_ p: String) -> Bool { fm.fileExists(atPath: p) }
+        check("clears caches, and keeps their folders", !there(caches + "/local.defrost.one/deep") && there(caches + "/local.defrost.one") && !there(chat + "/Cache/Cache_Data") && !there(home + "/go/pkg/mod/pkg"), m.toast?.message ?? "")
+        check("leaves a cache in use alone", there(caches + "/local.defrost.busy/file"), "")
+        check("leaves macOS's caches alone, and doesn't even look", item("com.apple.selftest") == nil && there(caches + "/com.apple.selftest/file"), "")
+        check("logins, saved games, documents and linked folders survive", [outside + "/precious", home + "/Documents/letter", chat + "/Local Storage/login", chat + "/Cookies", home + "/Library/Application Support/Selftest Game/Cache/savegame"].allSatisfy(there), "")
+        let bad = await CacheDisk.clear(CacheItem(id: "x", name: "x", kind: .app, paths: [home + "/Documents", caches + "/local.defrost.link", caches]), m.cacheRoots)
+        check("refuses anything that isn't a cache", bad.refused && bad.freed == 0 && there(home + "/Documents/letter") && there(outside + "/precious"), "")
+
+        // The real ones: measured, never cleared
+        let start = Date(), real = await CacheDisk.measure(CacheDisk.roots), took = Date().timeIntervalSince(start), marked = CacheDisk.mark(real, await CacheDisk.running())
+        check("measures the caches on this Mac", !real.isEmpty, "\(CulpritEngine.gb(real.map(\.mb).reduce(0, +))) in \(real.count) caches, \(marked.filter { !$0.usedBy.isEmpty }.count) in use, \(String(format: "%.1f", took)) s")
+        check("every one it could clear passes the safety check", real.filter { $0.kind != .macOS }.allSatisfy { $0.paths.allSatisfy { Policy.canClear($0, roots: CacheDisk.roots) } }, "")
+    }
+
     /// Builds a tiny app in a temporary folder and restarts it politely.
     private static func throwawayApp(_ check: (String, Bool, String) -> Void) async {
         let app = FileManager.default.temporaryDirectory.appending(path: "DefrostDummy-\(getpid()).app"), bin = app.appending(path: "Contents/MacOS")
@@ -174,12 +222,13 @@ enum Snapshots {
         let live = Monitor(store: Store(writes: false))
         live.viewers = 1
         live.start()
+        await live.measureCaches()
         try? await Task.sleep(for: .seconds(14))
         await live.runCheckup()
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 400, height: 0), folder.appending(path: "panel-live.png"), dark: true)
         for p in Page.allCases {
             live.page = p
-            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: [.overview, .stage, .apps, .checkup].contains(p) ? 1100 : 760),
+            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: p == .caches ? 3600 : [.overview, .stage, .apps, .checkup].contains(p) ? 1100 : 760),
                        folder.appending(path: "page-\(p.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")).png"), dark: true)
         }
         let busiest = Set(live.weighing.prefix(2).map(\.id))
@@ -197,6 +246,7 @@ enum Snapshots {
         bad.plan = nil
         await save(PageView(page: .apps).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 820), folder.appending(path: "page-apps-sample.png"), dark: true)
         await save(DashboardView().environment(bad), CGSize(width: 980, height: 700), folder.appending(path: "dashboard-sample.png"), dark: false)
+        await save(PageView(page: .caches).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 860), folder.appending(path: "page-caches-sample.png"), dark: true)
         bad.request(.restartArk)
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-question.png"), dark: false)
     }
@@ -225,6 +275,17 @@ enum Snapshots {
         m.loadSample(reading: r, live: readings, procs: procs.sorted { $0.cpu > $1.cpu }, table: Dictionary(uniqueKeysWithValues: procs.map { ($0.pid, $0) }),
                      apps: apps.sorted { $0.impact(cores: 16, ramMB: r.ramMB) > $1.impact(cores: 16, ramMB: r.ramMB) }, findings: findings, issues: issues,
                      held: [HeldProcess(pid: 904, path: "", name: "python3", paused: false, slowed: true)], events: [])
+        func cache(_ name: String, _ kind: CacheKind, _ mb: Double, _ note: String? = nil, routine: Bool = true, usedBy: [String] = []) -> CacheItem {
+            var i = CacheItem(id: name, name: name, kind: kind, paths: ["/x/" + name], note: note, routine: routine); i.mb = mb; i.usedBy = usedBy; return i
+        }
+        let caches = [cache("Photo Studio", .app, 6300, usedBy: ["Photo Studio"]), cache("Web Browser", .app, 2150), cache("Music Player", .app, 940), cache("com.example.removed-app", .app, 410),
+                      cache("uv (Python packages)", .developer, 9800, "Downloaded again when needed."), cache("Go builds", .developer, 1900, "The next build takes longer."), cache("Hugging Face models", .developer, 14200, "AI models, often many gigabytes to download again.", routine: false),
+                      cache("oldthing", .unsure, 120, "Defrost doesn't know what made this. Look inside first.", routine: false)]
+        let total = caches.map(\.mb).reduce(0, +)
+        m.loadSample(caches: caches, samples: (0...56).map { i in
+            let part = Double(i) / 56
+            return CacheSample(date: now.addingTimeInterval(Double(i - 56) * 6 * 3600), mb: total * (0.62 + 0.38 * part), items: ["Web Browser": 2150 * (0.4 + 0.6 * part), "uv (Python packages)": 9800 * (0.7 + 0.3 * part)])
+        })
         return m
     }
 

@@ -29,6 +29,7 @@ extension Fix {
         case .restartApp(_, let name): FixInfo(title: "Restart \(name)", symbol: "arrow.clockwise", warning: "Quits \(name) and opens it again.")
         case .slowApp(_, let name): FixInfo(title: "Slow down \(name)", symbol: "tortoise")
         case .showApps: FixInfo(title: "See apps", symbol: "square.grid.2x2", opensPage: true)
+        case .showCaches: FixInfo(title: "See caches", symbol: "archivebox", opensPage: true)
         case .showStorage: FixInfo(title: "Open Storage settings", symbol: "internaldrive", opensPage: true)
         case .setRate48(_, let name): FixInfo(title: "Set \(name) to 48 kHz", symbol: "waveform.path", warning: "Anything using \(name) may click or pause for a moment.")
         case .showProcesses: FixInfo(title: "See processes", symbol: "list.bullet", opensPage: true)
