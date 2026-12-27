@@ -86,6 +86,27 @@ enum SelfTest {
             let refused = await Actions.restart(session, force: true)
             check("refuses to restart loginwindow", !refused.ok, refused.message)
         }
+
+        // Automatic defrost, on made-up trouble. It only knows about our own busy process here.
+        let was = Data(#"{"autoRestartArk":false,"autoCalm":true}"#.utf8), fresh = Data(#"{"autoRestartArk":false,"autoCalm":false}"#.utf8)
+        let a = try? JSONDecoder().decode(Settings.self, from: was), b = try? JSONDecoder().decode(Settings.self, from: fresh)
+        check("older settings keep their meaning", a?.autoDefrost == true && a?.autoCalm == true && a?.autoRestartArk == false && b?.autoDefrost == false && b?.autoCalm == true && b?.clearCaches == false)
+        if let r = look?.reading, let mine = look?.procs.filter({ p in pair.contains { $0.processIdentifier == p.pid } }), !mine.isEmpty {
+            let m = Monitor(store: Store(writes: false)); m.settings = Settings()
+            let trouble = Issue(id: "load", severity: .warning, title: "Made up", detail: "", fixes: [.calmHeavyJobs], since: Date())
+            func now() -> Reading { var r = r; r.date = Date(); return r }
+            m.loadSample(reading: r, live: [], procs: mine.map { var p = $0; p.cpu = 90; return p }, table: [:], apps: [], findings: [], issues: [trouble], held: [], events: [])
+            m.settingsChanged = .distantPast; await m.autopilot(now())
+            check("automatic defrost is off until you switch it on", m.held.isEmpty)
+            m.settings.autoDefrost = true; await m.autopilot(now())
+            check("and waits a moment after you do", m.held.isEmpty)
+            m.settings.quiet = QuietHours(on: true, from: 0, to: 1440, weekdaysOnly: false); m.settingsChanged = .distantPast; await m.autopilot(now())
+            check("quiet hours hold it back", m.held.isEmpty)
+            m.settings.quiet.on = false; m.settingsChanged = .distantPast; await m.autopilot(now())
+            check("then it slows what's heavy", !m.held.isEmpty && m.held.count == mine.count, "\(m.held.count) of \(mine.count)")
+            m.apply([])
+            check("and sets it back when the trouble is over", m.held.isEmpty)
+        }
         pair.forEach { $0.terminate() }
 
         // A throwaway app that saves nothing, to restart
@@ -181,6 +202,28 @@ enum SelfTest {
         let bad = await CacheDisk.clear(CacheItem(id: "x", name: "x", kind: .app, paths: [home + "/Documents", caches + "/local.defrost.link", caches]), m.cacheRoots)
         check("refuses anything that isn't a cache", bad.refused && bad.freed == 0 && there(home + "/Documents/letter") && there(outside + "/precious"), "")
 
+        // Automatic clearing, in the same made-up home
+        put(caches + "/local.defrost.big/file", 12 * 1024); put(caches + "/local.defrost.keep/file", 12 * 1024); put(caches + "/selftest-odd/file", 12 * 1024); put(caches + "/local.defrost.busy/more", 12 * 1024)
+        await m.measureCaches()
+        var auto = Settings(); auto.autoDefrost = true; auto.keepCaches = Set([item("local.defrost.keep")?.id].compactMap { $0 }); m.settings = auto
+        func look() async {
+            m.settingsChanged = .distantPast; await m.autopilot(Reading(date: Date()))
+            try? await Task.sleep(for: .milliseconds(200)); for _ in 0..<100 where m.clearing != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        let full = Issue(id: "disk", severity: .critical, title: "Made up", detail: "", fixes: [], since: Date()), busy = Issue(id: "load", severity: .warning, title: "Made up", detail: "", fixes: [], since: Date())
+        m.apply([full]); await look()
+        check("automatic defrost leaves caches alone unless you include them", there(caches + "/local.defrost.big/file"), "")
+        m.settings.clearCaches = true; m.apply([full, busy]); await look()
+        check("doesn't clear while the Mac is overloaded", there(caches + "/local.defrost.big/file"), "")
+        m.makePlan()
+        check("the Defrost plan offers the caches", m.plan?.contains { $0.id == "caches" && $0.on } == true && m.plan?.contains { $0.id == "memory" } == false, m.plan?.first { $0.id == "caches" }?.title ?? "")
+        m.plan = nil; m.apply([full]); await look()
+        check("clears them when the disk is full", !there(caches + "/local.defrost.big/file"), m.toast?.message ?? "")
+        check("but not unknown ones, ones in use, or ones you keep", [caches + "/local.defrost.keep/file", caches + "/selftest-odd/file", caches + "/local.defrost.busy/more"].allSatisfy(there), "")
+        let small = Monitor(store: Store(writes: false)); small.cacheRoots = m.cacheRoots; put(caches + "/local.defrost.big/file", 12 * 1024)
+        await small.measureCaches(); auto.clearCaches = true; small.settings = auto; small.settingsChanged = .distantPast; await small.autopilot(Reading(date: Date())); try? await Task.sleep(for: .milliseconds(300))
+        check("waits until enough can go", small.routineCaches.count == 1 && there(caches + "/local.defrost.big/file"), "")
+
         // The real ones: measured, never cleared
         let start = Date(), real = await CacheDisk.measure(CacheDisk.roots), took = Date().timeIntervalSince(start), marked = CacheDisk.mark(real, await CacheDisk.running())
         check("measures the caches on this Mac", !real.isEmpty, "\(CulpritEngine.gb(real.map(\.mb).reduce(0, +))) in \(real.count) caches, \(marked.filter { !$0.usedBy.isEmpty }.count) in use, \(String(format: "%.1f", took)) s")
@@ -192,9 +235,9 @@ enum SelfTest {
         let app = FileManager.default.temporaryDirectory.appending(path: "DefrostDummy-\(getpid()).app"), bin = app.appending(path: "Contents/MacOS")
         defer { try? FileManager.default.removeItem(at: app) }
         try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let info: [String: Any] = ["CFBundleIdentifier": "local.defrost.dummy", "CFBundleName": "DefrostDummy", "CFBundleExecutable": "Defrost", "CFBundlePackageType": "APPL", "LSUIElement": true]
+        let info: [String: Any] = ["CFBundleIdentifier": "local.defrost.dummy", "CFBundleName": "DefrostDummy", "CFBundleExecutable": "DefrostDummy", "CFBundlePackageType": "APPL", "LSUIElement": true]
         try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appending(path: "Contents/Info.plist"))
-        guard let me = executablePath(getpid()), (try? FileManager.default.copyItem(atPath: me, toPath: bin.appending(path: "Defrost").path)) != nil else { check("throwaway app", false, "couldn't make one"); return }
+        guard let me = executablePath(getpid()), (try? FileManager.default.copyItem(atPath: me, toPath: bin.appending(path: "DefrostDummy").path)) != nil else { check("throwaway app", false, "couldn't make one"); return }
         _ = await Shell.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
         func running() -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: "local.defrost.dummy").first { !$0.isTerminated } }
         func open(_ arguments: [String]) async -> NSRunningApplication? {
@@ -209,6 +252,18 @@ enum SelfTest {
         let usage = AppUsage(id: path ?? "", name: "DefrostDummy", kind: .agent, bundlePath: path), was = first.processIdentifier
         let r = await Actions.restart(usage, force: false)
         check("restarts an app", r.ok && running() != nil && running()?.processIdentifier != was, r.message)
+        // The same app again, now as a made-up memory hog for automatic defrost
+        if let p = running()?.processIdentifier, let s = await SystemSampler().sample(), let info = s.table[p] {
+            let m = Monitor(store: Store(writes: false)); m.settings = Settings(); m.settings.autoDefrost = true
+            var a = usage; a.pids = [p]
+            let hog = Finding(app: a.id, name: a.name, kind: .memory, serious: true, text: "Made up", since: Date())
+            m.loadSample(reading: s.reading, live: [], procs: [], table: [p: info], apps: [a], findings: [hog], issues: [Issue(id: "memory", severity: .warning, title: "Made up", detail: "", fixes: [], since: Date())], held: [], events: [])
+            m.settingsChanged = .distantPast; await m.autopilot(Reading(date: Date())); try? await Task.sleep(for: .seconds(1))
+            check("leaves memory hogs alone unless you include memory", running()?.processIdentifier == p, "")
+            m.settings.clearMemory = true; m.settingsChanged = .distantPast; await m.autopilot(Reading(date: Date()))
+            for _ in 0..<80 where m.toast == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            check("restarts a helper that hogs memory", running() != nil && running()?.processIdentifier != p, m.toast?.message ?? "nothing happened")
+        } else { check("restarts a helper that hogs memory", false, "couldn't find the throwaway app") }
         running()?.forceTerminate()
         for _ in 0..<30 where running() != nil { try? await Task.sleep(for: .milliseconds(100)) }
     }
@@ -247,6 +302,7 @@ enum Snapshots {
         await save(PageView(page: .apps).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 820), folder.appending(path: "page-apps-sample.png"), dark: true)
         await save(DashboardView().environment(bad), CGSize(width: 980, height: 700), folder.appending(path: "dashboard-sample.png"), dark: false)
         await save(PageView(page: .caches).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 860), folder.appending(path: "page-caches-sample.png"), dark: true)
+        await save(PageView(page: .settings).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 1100), folder.appending(path: "page-settings-sample.png"), dark: true)
         bad.request(.restartArk)
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-question.png"), dark: false)
     }
@@ -254,6 +310,7 @@ enum Snapshots {
     /// Invented apps and numbers, to see how the panel looks when things go wrong.
     private static func badDay() -> Monitor {
         let m = Monitor(store: Store(writes: false)), now = Date()
+        m.settings = Settings(); m.settings.autoDefrost = true; m.settings.clearCaches = true; m.settings.clearMemory = true
         var engine = RuleEngine(), culprits = CulpritEngine(), readings: [Reading] = [], issues: [Issue] = [], findings: [Finding] = []
         func proc(_ pid: Int32, _ path: String, _ cpu: Double, _ mem: Double, _ from: Int32 = 1) -> ProcInfo {
             var p = ProcInfo(pid: pid, ppid: from, uid: getuid(), cpuSeconds: 0, rssMB: mem / 2, path: path, cpu: cpu); p.exec = path

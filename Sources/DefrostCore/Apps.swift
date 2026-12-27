@@ -125,6 +125,9 @@ public struct Finding: Identifiable, Hashable, Sendable {
     public var text: String
     public var since: Date
     public var id: String { app + "#" + kind.rawValue }
+    public init(app: String, name: String, kind: Kind, serious: Bool, text: String, since: Date) {
+        self.app = app; self.name = name; self.kind = kind; self.serious = serious; self.text = text; self.since = since
+    }
     /// The first sentence, for narrow places.
     public var short: String { text.range(of: ". ").map { String(text[..<$0.lowerBound]) } ?? text }
 }

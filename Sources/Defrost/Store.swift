@@ -26,8 +26,17 @@ struct Settings: Codable, Equatable {
     var notify = true
     var showLoad = false
     var hotkey = false
-    var autoRestartArk = false
-    var autoCalm = false
+    /// The switch for everything Defrost does by itself. The ones below say what that includes.
+    var autoDefrost = false
+    var autoRestartArk = true
+    var autoCalm = true
+    /// These two also count for the plan behind the Defrost button.
+    var clearCaches = false
+    var clearMemory = false
+    /// Caches are cleared automatically once this much can go.
+    var cacheLimitGB = 10
+    /// Caches that are never cleared automatically or by the Defrost button, by id.
+    var keepCaches: Set<String> = []
     var quiet = QuietHours()
     var hiddenTips: Set<String> = []
     /// Apps never touched automatically or by the Defrost button.
@@ -43,9 +52,17 @@ struct Settings: Codable, Equatable {
         let c = try d.container(keyedBy: CodingKeys.self)
         func get(_ k: CodingKeys, _ v: Bool) -> Bool { (try? c.decode(Bool.self, forKey: k)) ?? v }
         notify = get(.notify, true); showLoad = get(.showLoad, false); hotkey = get(.hotkey, false)
-        autoRestartArk = get(.autoRestartArk, false); autoCalm = get(.autoCalm, false); quiet = (try? c.decode(QuietHours.self, forKey: .quiet)) ?? QuietHours()
+        autoRestartArk = get(.autoRestartArk, false); autoCalm = get(.autoCalm, false)
+        if let on = try? c.decode(Bool.self, forKey: .autoDefrost) { autoDefrost = on } else {
+            // Before 2.2 there were two separate rules. Whoever used one keeps exactly that; for everyone else both are ready but off.
+            autoDefrost = autoRestartArk || autoCalm
+            if !autoDefrost { autoRestartArk = true; autoCalm = true }
+        }
+        clearCaches = get(.clearCaches, false); clearMemory = get(.clearMemory, false)
+        cacheLimitGB = max(1, (try? c.decode(Int.self, forKey: .cacheLimitGB)) ?? 10)
+        quiet = (try? c.decode(QuietHours.self, forKey: .quiet)) ?? QuietHours()
         func set(_ k: CodingKeys, _ v: Set<String>) -> Set<String> { (try? c.decode(Set<String>.self, forKey: k)) ?? v }
-        hiddenTips = set(.hiddenTips, []); protected = set(.protected, []); ignored = set(.ignored, []); calm = set(.calm, [])
+        hiddenTips = set(.hiddenTips, []); protected = set(.protected, []); ignored = set(.ignored, []); calm = set(.calm, []); keepCaches = set(.keepCaches, [])
     }
 }
 

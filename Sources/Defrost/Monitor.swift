@@ -104,7 +104,7 @@ final class Monitor {
     var toast: Toast?
     var pending: Pending?
     var page: Page = .overview
-    var settings: Settings { didSet { if settings != oldValue { store.saveSettings(settings); onSettings?(); refreshTips() } } }
+    var settings: Settings { didSet { if settings != oldValue { settingsChanged = Date(); if !settings.autoDefrost || !settings.autoCalm { restoreAutoSlowed() }; store.saveSettings(settings); onSettings?(); refreshTips() } } }
 
     @ObservationIgnored let store: Store
     @ObservationIgnored var cacheRoots = CacheDisk.roots
@@ -131,6 +131,7 @@ final class Monitor {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var napping: Task<Void, Never>?
     @ObservationIgnored private var lastAuto: [String: Date] = [:]
+    @ObservationIgnored var settingsChanged = Date.distantPast
     @ObservationIgnored private var autoSlowed: Set<Int32> = []
     @ObservationIgnored private var minute: [Reading] = []
     @ObservationIgnored private var fencesPerMinute = 0.0
@@ -218,7 +219,8 @@ final class Monitor {
         for h in held where h.paused && executablePath(h.pid) == h.path { _ = Actions.setPaused(h.pid, false) }
         // The same goes for apps that would never be sped up again when they come to the front.
         for h in held where ruleSlowed.contains(h.pid) && executablePath(h.pid) == h.path { _ = Actions.setSlow(h.pid, false) }
-        held = held.compactMap { h in var h = h; h.paused = false; return h.slowed && !ruleSlowed.contains(h.pid) ? h : nil }
+        for h in held where autoSlowed.contains(h.pid) && executablePath(h.pid) == h.path { _ = Actions.setSlow(h.pid, false) }
+        held = held.compactMap { h in var h = h; h.paused = false; return h.slowed && !autoSlowed.contains(h.pid) && !ruleSlowed.contains(h.pid) ? h : nil }
         store.saveHeld(held)
         store.flush()
     }
@@ -286,7 +288,7 @@ final class Monitor {
 
     // MARK: Issues
 
-    private func apply(_ new: [Issue]) {
+    func apply(_ new: [Issue]) {
         let old = Dictionary(uniqueKeysWithValues: issues.map { ($0.id, $0) })
         for i in new where old[i.id] == nil || old[i.id]!.severity < i.severity {
             log(.problem, i.title, i.detail)
@@ -295,8 +297,8 @@ final class Monitor {
         for i in issues where !new.contains(where: { $0.id == i.id }) {
             let m = Int(Date().timeIntervalSince(i.since) / 60)
             log(.cleared, "Over: \(i.title)", m < 1 ? "Lasted under a minute." : "Lasted about \(m) min.")
-            if i.id == "load" { restoreAutoSlowed() }
         }
+        if !autoSlowed.isEmpty, !new.contains(where: { Self.overloads.contains($0.id) }) { restoreAutoSlowed() }
         if issues != new { issues = new }
     }
 
@@ -360,25 +362,67 @@ final class Monitor {
         store.append(e, to: "events.jsonl")
     }
 
-    // MARK: Autopilot. Off unless switched on in Settings, and at most once every 30 minutes per rule.
+    // MARK: Automatic defrost. Off unless switched on, and at most once every 30 minutes per rule. It does the mild part of what
+    // the Defrost button offers: nothing that can lose work, needs a password or stays changed after the problem is over.
 
-    private func autopilot(_ r: Reading) async {
-        if settings.quiet.contains(r.date) { return }
-        func due(_ k: String) -> Bool { lastAuto[k].map { r.date.timeIntervalSince($0) > 1800 } ?? true }
+    static let autoTitle = "Automatic defrost"
+    /// Trouble that slowing heavy jobs helps against.
+    private static let overloads: Set<String> = ["load", "thermal"]
+
+    var autoStatus: String {
+        guard settings.autoDefrost else { return "Off. Defrost only acts when you press the button." }
+        if settings.quiet.contains(Date()) { return "On, but waiting for your quiet hours to end." }
+        guard let e = events.last(where: { $0.title == Self.autoTitle }) else { return "On. Nothing has needed it yet." }
+        return "On. Last acted \(e.date.formatted(.relative(presentation: .named)))."
+    }
+
+    func autopilot(_ r: Reading) async {
+        // A moment to change your mind after touching a switch, and no acting while you're deciding about a plan.
+        guard settings.autoDefrost, r.date.timeIntervalSince(settingsChanged) >= 120, !settings.quiet.contains(r.date), plan == nil, !defrosting else { return }
+        func due(_ k: String, _ seconds: Double = 1800) -> Bool { lastAuto[k].map { r.date.timeIntervalSince($0) > seconds } ?? true }
         if settings.autoRestartArk, busy.isEmpty, due("ark"), let i = issues.first(where: { $0.id == "ark" }), i.fixes.contains(.restartArk) {
             lastAuto["ark"] = r.date
-            log(.note, "Autopilot", "Restarting the audio helper because it was stuck.")
+            log(.note, Self.autoTitle, "Restarting the audio helper because it was stuck.")
             perform(.restartArk)
         }
-        if settings.autoCalm, due("calm"), issues.contains(where: { $0.id == "load" && $0.severity == .critical }) {
+        if settings.autoCalm, due("calm"), issues.contains(where: { Self.overloads.contains($0.id) }) {
             let c = calmCandidates()
             if !c.isEmpty {
                 lastAuto["calm"] = r.date
-                log(.note, "Autopilot", "Slowing heavy jobs until the overload is over.")
-                autoSlowed.formUnion(slowDown(c))
+                let slowed = slowDown(c)
+                autoSlowed.formUnion(slowed)
+                if !slowed.isEmpty { log(.note, Self.autoTitle, "Slowed heavy jobs until the overload is over.") }
+            }
+        }
+        if settings.clearMemory, due("memory"), issues.contains(where: { $0.id == "memory" }) {
+            let list = memoryHelpers()
+            if !list.isEmpty {
+                lastAuto["memory"] = r.date
+                log(.note, Self.autoTitle, "Restarting \(list.map(\.name).joined(separator: ", ")) because memory was tight.")
+                Task { for a in list { finish("Restart \(a.name)", await Actions.restart(a, force: false)) } }
+            }
+        }
+        // Clearing is work for the disk, so it waits until the Mac is calm. A nearly full disk doesn't wait for the limit.
+        if settings.clearCaches, cachesAt != nil, clearing == nil, !measuringCaches, due("caches", 86400), due("caches.look", 3600), !issues.contains(where: { Self.overloads.contains($0.id) || $0.severity == .critical && $0.id != "disk" }) {
+            lastAuto["caches.look"] = r.date
+            await recheckCaches()
+            let list = routineCaches, mb = list.map(\.mb).reduce(0, +), full = issues.contains { $0.id == "disk" }
+            if !list.isEmpty, full || mb >= Double(settings.cacheLimitGB) * 1024 {
+                lastAuto["caches"] = r.date
+                log(.note, Self.autoTitle, "Clearing up to \(CulpritEngine.gb(mb)) of caches because \(full ? "the disk is almost full" : "they passed \(settings.cacheLimitGB) GB").")
+                Task { await clearCaches(list) }
             }
         }
     }
+
+    /// Background helpers that hold a lot of memory and can be restarted without you losing anything you see.
+    private func memoryHelpers() -> [AppUsage] {
+        let hosts = Set(apps.compactMap(\.origin))
+        return apps.filter { Policy.mayRestartAlone($0, findings: findings, processes: $0.pids.compactMap { table[$0] }, hosts: hosts, isProtected: isProtected($0) || settings.ignored.contains($0.id), myUID: getuid(), myPID: getpid()) }
+    }
+
+    /// What the Defrost button and automatic defrost would clear.
+    var routineCaches: [CacheItem] { Policy.routineCaches(caches, keep: settings.keepCaches, isProtected: isProtected) }
 
     private func restoreAutoSlowed() {
         let mine = held.filter { autoSlowed.contains($0.pid) && $0.slowed }
@@ -701,6 +745,18 @@ final class Monitor {
                 })
             }
         }
+        if settings.clearCaches {
+            let list = routineCaches
+            if !list.isEmpty {
+                let names = list.prefix(4).map(\.name).joined(separator: ", ") + (list.count > 4 ? " and \(list.count - 4) more" : "")
+                out.append(PlanItem(id: "caches", title: "Clear up to \(CulpritEngine.gb(list.map(\.mb).reduce(0, +))) of caches", detail: "\(names). Deleted right away. The apps make them again when needed.", on: true) { [weak self] in
+                    await self?.emptyCaches(list) ?? ActionResult(ok: false, message: "")
+                })
+            }
+        }
+        if settings.clearMemory {
+            out.append(PlanItem(id: "memory", title: "Clear file copies from memory", detail: "macOS keeps files you used in memory. More memory shows as free afterwards, but files open slower at first. macOS asks for your password.", on: true) { await Actions.purgeMemory() })
+        }
         if out.isEmpty { toast = Toast(ok: true, message: "Nothing to defrost. No app is stuck, and nothing in the background is taking much.") } else { toast = nil; plan = out }
     }
 
@@ -710,15 +766,16 @@ final class Monitor {
         guard !chosen.isEmpty else { return }
         defrosting = true
         Task {
-            var bad: [String] = []
+            var bad: [String] = [], said = ""
             for i in chosen {
                 let r = await i.run()
                 log(.action, i.title, r.message)
+                said = r.message
                 if !r.ok { bad.append(r.message) }
             }
             defrosting = false
             let done = chosen.count - bad.count
-            let text = bad.isEmpty ? "Done: \(chosen.map(\.title).joined(separator: ", "))." : "\(done) of \(chosen.count) done. " + bad.joined(separator: " ")
+            let text = chosen.count == 1 && bad.isEmpty ? said : bad.isEmpty ? "Done: \(chosen.map(\.title).joined(separator: ", "))." : "\(done) of \(chosen.count) done. " + bad.joined(separator: " ")
             toast = Toast(ok: bad.isEmpty, message: text)
             if viewers == 0 { notifyResult?("Defrosted", text) }
         }
@@ -763,7 +820,7 @@ final class Monitor {
         checkedAt = Date()
     }
 
-    // MARK: Caches. They're measured every 6 hours, and cleared only when you ask.
+    // MARK: Caches. They're measured every 6 hours, and cleared when you ask or when you've switched that on.
 
     var cacheTotal: Double { caches.map(\.mb).reduce(0, +) }
     var pickedCaches: [CacheItem] { caches.filter { cachePicks.contains($0.id) && $0.canClear } }
@@ -778,7 +835,7 @@ final class Monitor {
         caches = CacheDisk.mark(found, await CacheDisk.running())
         cachesAt = Date()
         // What you ticked or unticked stays that way.
-        cachePicks.formUnion(caches.filter { (first || !known.contains($0.id)) && $0.routine && $0.mb >= 10 && !isProtected($0) }.map(\.id))
+        cachePicks.formUnion(caches.filter { (first || !known.contains($0.id)) && $0.routine && $0.mb >= 10 && !isProtected($0) && !settings.keepCaches.contains($0.id) }.map(\.id))
         noteCacheSizes()
     }
 
@@ -800,8 +857,14 @@ final class Monitor {
                           button: "Clear", destructive: true) { [weak self] in Task { await self?.clearCaches(list) } }
     }
 
-    func clearCaches(_ list: [CacheItem]) async {
-        guard clearing == nil else { return }
+    func clearCaches(_ list: [CacheItem]) async { finish("Clear caches", await emptyCaches(list)) }
+
+    func setKeepCache(_ i: CacheItem, _ on: Bool) {
+        if on { settings.keepCaches.insert(i.id); cachePicks.remove(i.id) } else { settings.keepCaches.remove(i.id) }
+    }
+
+    private func emptyCaches(_ list: [CacheItem]) async -> ActionResult {
+        guard clearing == nil else { return ActionResult(ok: false, message: "Caches are already being cleared.") }
         clearing = list.first?.name ?? ""
         var freed = 0.0, done: [String] = [], skipped: [String] = [], partly: [String] = []
         for i in list {
@@ -818,8 +881,8 @@ final class Monitor {
         var text = "Cleared \(CulpritEngine.gb(freed)) from \(done.count + partly.count) cache\(done.count + partly.count == 1 ? "" : "s")."
         if !skipped.isEmpty { text += " Left alone because in use: \(skipped.joined(separator: ", "))." }
         if !partly.isEmpty { text += " Some files couldn't be deleted: \(partly.joined(separator: ", "))." }
-        finish("Clear caches", ActionResult(ok: skipped.isEmpty && partly.isEmpty, message: text))
         await recheckCaches()
+        return ActionResult(ok: skipped.isEmpty && partly.isEmpty, message: text)
     }
 
     // MARK: Displays. A change undoes itself after 15 seconds unless it's kept, like in System Settings.

@@ -78,6 +78,24 @@ enum Actions {
         return await confirmRestart("coreaudiod", was: old, label: "macOS audio")
     }
 
+    /// Empties the copies of files macOS keeps in memory. Only an administrator may do this, so it's never automatic.
+    static func purgeMemory() async -> ActionResult {
+        let before = fileCacheMB()
+        let script = "do shell script \"/usr/sbin/purge\" with prompt \"Defrost wants to clear file copies from memory.\" with administrator privileges"
+        let r = await Shell.run("/usr/bin/osascript", ["-e", script], timeout: 120)
+        guard r.ok else {
+            if r.err.contains("-128") { return ActionResult(ok: false, message: "Memory wasn't cleared, because you cancelled.") }
+            return ActionResult(ok: false, message: r.timedOut ? "Memory wasn't cleared, because no password was entered." : "Couldn't clear memory: \(r.err)")
+        }
+        return ActionResult(ok: true, message: "Cleared \(CulpritEngine.gb(max(0, before - fileCacheMB()))) of file copies from memory.")
+    }
+
+    static func fileCacheMB() -> Double {
+        var v = vm_statistics64(), n = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let ok = withUnsafeMutablePointer(to: &v) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &n) } }
+        return ok == KERN_SUCCESS ? Double(v.external_page_count) * Double(getpagesize()) / 1_048_576 : 0
+    }
+
     static func restartAllAudio() async -> ActionResult {
         let first = await restartCoreAudio()
         guard first.ok else { return first }

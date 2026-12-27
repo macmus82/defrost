@@ -453,8 +453,11 @@ private struct SettingsPage: View {
                 Toggle("Open the panel with ⌃⌥⌘D", isOn: $monitor.settings.hotkey)
             }
             Section {
-                Toggle("Restart the audio helper when it's stuck for 5 minutes", isOn: $monitor.settings.autoRestartArk)
-                Toggle("Slow heavy background jobs during a severe overload", isOn: $monitor.settings.autoCalm)
+                Toggle(isOn: $monitor.settings.autoDefrost) { Text("Defrost automatically"); Text(monitor.autoStatus) }
+                Group {
+                    Toggle("Slow heavy background jobs while the Mac is overloaded or hot", isOn: $monitor.settings.autoCalm)
+                    Toggle("Restart the audio helper when it's stuck for 5 minutes", isOn: $monitor.settings.autoRestartArk)
+                }.disabled(!monitor.settings.autoDefrost)
                 Toggle("Do nothing automatically during quiet hours", isOn: $monitor.settings.quiet.on)
                 if monitor.settings.quiet.on {
                     DatePicker("From", selection: clock(\.from), displayedComponents: .hourAndMinute)
@@ -462,12 +465,28 @@ private struct SettingsPage: View {
                     Toggle("Only on weekdays", isOn: $monitor.settings.quiet.weekdaysOnly)
                     if let zone = monitor.settings.quiet.zone { Text("Times are in the \(zone) time zone.").font(.callout).foregroundStyle(.secondary) }
                 }
-            } header: { Text("Autopilot") } footer: {
-                Text("Each rule acts at most once every 30 minutes and is noted in the timeline. Slowed jobs go back to normal when the overload ends. Protected apps are never touched automatically.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            } header: { Text("Automatic defrost") } footer: {
+                note("Each rule acts at most once every 30 minutes and is noted in the timeline. Slowed jobs go back to normal when the overload ends. Protected apps are never touched automatically. Changes here start to count after 2 minutes.")
             }
             Section {
+                Toggle(isOn: $monitor.settings.clearCaches) {
+                    Text("Also clear caches")
+                    Text("Adds them to the Defrost button's plan. Automatic defrost clears them at most once a day, when the Mac is calm. Caches in use, unknown folders and AI models are left alone.")
+                }
+                if monitor.settings.clearCaches {
+                    Picker(selection: $monitor.settings.cacheLimitGB) { ForEach(Array(Set([5, 10, 20, 50, monitor.settings.cacheLimitGB])).sorted(), id: \.self) { Text("\($0) GB").tag($0) } } label: {
+                        Text("Automatically once this much can go")
+                        Text(monitor.cachesAt == nil ? "Not measured yet." : "\(CulpritEngine.gb(monitor.routineCaches.map(\.mb).reduce(0, +))) could go now. A nearly full disk doesn't wait for this limit.")
+                    }
+                }
+                Toggle(isOn: $monitor.settings.clearMemory) {
+                    Text("Also free up memory")
+                    Text("When memory is tight, automatic defrost restarts background helpers that hold a lot of it. The Defrost button also offers to clear file copies from memory, which needs your password each time.")
+                }
+            } header: { Text("What defrosting includes") }
+            Section {
                 AppList(names: monitor.settings.protected.sorted().map { ($0, $0) }, empty: "No app is protected.", verb: "Remove") { monitor.settings.protected.remove($0) }
-            } header: { Text("Protected apps") } footer: { note("The Defrost button and autopilot leave these alone. Add one from its menu on the Apps page.") }
+            } header: { Text("Protected apps") } footer: { note("The Defrost button and automatic defrost leave these alone. Add one from its menu on the Apps page.") }
             if !monitor.settings.calm.isEmpty {
                 Section("Slow whenever they aren't in front") {
                     AppList(names: monitor.settings.calm.map { ($0, monitor.appName($0)) }.sorted { $0.1 < $1.1 }, empty: "", verb: "Stop") { monitor.settings.calm.remove($0); monitor.followCalmRules() }

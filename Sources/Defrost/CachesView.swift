@@ -86,8 +86,10 @@ private struct CacheRow: View {
             }
             Text(CulpritEngine.gb(item.mb)).monospacedDigit().frame(width: 74, alignment: .trailing)
             Menu {
+                Toggle("Only clear by hand", isOn: Binding(get: { !item.routine || monitor.settings.keepCaches.contains(item.id) }, set: { monitor.setKeepCache(item, $0) })).disabled(!item.routine)
+                Divider()
                 ForEach(item.paths.prefix(12), id: \.self) { p in Button("Show \((p as NSString).abbreviatingWithTildeInPath)") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)]) } }
-            } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 22).accessibilityLabel("Folders of \(item.name)")
+            } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 22).accessibilityLabel("Options for \(item.name)")
         }
         .padding(.horizontal, 6).padding(.vertical, 6)
     }

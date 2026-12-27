@@ -150,7 +150,7 @@ private struct AppRow: View {
                                 Text(app.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                                 if app.hung { Badge("Not responding", .bad) }
                                 if monitor.isSlowed(app) { Badge("Slowed") }
-                                if monitor.isProtected(app) { Image(systemName: "lock.shield").font(.caption).foregroundStyle(.secondary).help("Protected: the Defrost button and autopilot skip it").accessibilityLabel("Protected") }
+                                if monitor.isProtected(app) { Image(systemName: "lock.shield").font(.caption).foregroundStyle(.secondary).help("Protected: the Defrost button and automatic defrost skip it").accessibilityLabel("Protected") }
                             }
                             if why.isEmpty { Text(app.origins).font(.callout).foregroundStyle(.secondary).lineLimit(1) } else { Reasons(findings: why) }
                         }
@@ -309,6 +309,29 @@ struct DefrostButton: View {
         .buttonStyle(.borderedProminent).controlSize(wide ? .large : .regular)
         .disabled(monitor.defrosting || monitor.apps.isEmpty)
         .help("Finds what's stuck or too busy and shows what it would do. Nothing changes until you say so.")
+    }
+}
+
+/// The switch under the Defrost button, with what it includes in a menu next to it.
+struct AutoDefrostRow: View {
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        @Bindable var monitor = monitor
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Defrost automatically")
+                Text(monitor.autoStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                Section("Defrosting includes") {
+                    Toggle("Clear caches", isOn: $monitor.settings.clearCaches)
+                    Toggle("Free up memory", isOn: $monitor.settings.clearMemory)
+                }
+                Button("More options…") { monitor.openDashboard?(.settings) }
+            } label: { Text("Options") }.menuStyle(.borderlessButton).fixedSize()
+            Toggle("Defrost automatically", isOn: $monitor.settings.autoDefrost).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
     }
 }
 

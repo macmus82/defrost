@@ -76,4 +76,26 @@ import Testing
         #expect(g?.mb == ["a": 300])
         #expect(CacheSample.growth([s(0.01, 1)], now: [a], at: now) == nil)
     }
+
+    @Test func automaticClearingLeavesTheDoubtfulAlone() {
+        func item(_ id: String, _ mb: Double = 500, kind: CacheKind = .app, routine: Bool = true, usedBy: [String] = []) -> CacheItem {
+            var i = CacheItem(id: id, name: id, kind: kind, paths: ["/x/" + id], routine: routine); i.mb = mb; i.usedBy = usedBy; return i
+        }
+        let all = [item("fine"), item("small", 3), item("models", routine: false), item("open", usedBy: ["Open"]), item("mac", kind: .macOS), item("kept"), item("protected")]
+        #expect(Policy.routineCaches(all, keep: ["kept"]) { $0.id == "protected" }.map(\.id) == ["fine"])
+    }
+
+    @Test func onlyQuietHelpersAreRestartedForMemory() {
+        var p = ProcInfo(pid: 50, ppid: 1, uid: 501, cpuSeconds: 0, rssMB: 1, path: "/Applications/Helper.app/Contents/MacOS/Helper", cpu: 0); p.exec = p.path
+        var good = AppUsage(id: "/Applications/Helper.app", name: "Nice Helper", kind: .agent, bundlePath: "/Applications/Helper.app"); good.pids = [50]
+        let hog = Finding(app: good.id, name: good.name, kind: .memory, serious: true, text: "", since: Date())
+        func may(_ a: AppUsage, _ f: [Finding]? = nil, _ ps: [ProcInfo]? = nil, hosts: Set<String> = [], protected: Bool = false) -> Bool {
+            Policy.mayRestartAlone(a, findings: f ?? [hog], processes: ps ?? [p], hosts: hosts, isProtected: protected, myUID: 501, myPID: 9)
+        }
+        #expect(may(good))
+        #expect(!may(good, []) && !may(good, nil, []) && !may(good, hosts: ["Helper"]) && !may(good, protected: true))
+        for change in [{ $0.kind = .app }, { $0.kind = .macOS }, { $0.front = true }, { $0.hung = true }, { $0.copies = 2 }, { $0.bundlePath = nil }] as [(inout AppUsage) -> Void] { var a = good; change(&a); #expect(!may(a)) }
+        var other = p; other.uid = 0; #expect(!may(good, nil, [other]))
+        var sound = p; sound.path = "/Applications/SoundSource.app/Contents/MacOS/SoundSource"; sound.exec = sound.path; #expect(!may(good, nil, [sound]))
+    }
 }

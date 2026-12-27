@@ -5,7 +5,7 @@
 Activity Monitor gives you a long list of processes and leaves the rest to you. Defrost adds up each app with all its helpers, tells you which one is the problem and why, and offers the mildest fix that helps.
 
 - **It judges every app by the same rules.** There is no list of known offenders.
-- **Nothing happens behind your back.** The Defrost button shows a plan, and you tick what should happen.
+- **Nothing happens behind your back.** The Defrost button shows a plan, and you tick what should happen. It acts by itself only if you switch that on, and notes everything it did.
 - **Nothing leaves your Mac.** There is no network code in it, no account and no analytics.
 - **Light:** about 1% of one core and 30 MB in the background, measured on an M4 Max.
 
@@ -38,7 +38,10 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Restart** macOS audio, the Dock or Stage Manager when they are stuck.
 - **Turn background jobs off and on.**
 - **Clear caches** of the apps and tools you tick: web caches inside apps, compiled graphics code, and downloads of uv, npm, Homebrew, Go, Xcode and others.
-- **Autopilot**, off by default: restarts a stuck audio helper and slows heavy background jobs during a severe overload. You can set quiet hours in which it does nothing.
+- **Free up memory:** clear the copies of files macOS keeps there. macOS asks for your password.
+- **Defrost automatically**, off by default: slows heavy background jobs while the Mac is overloaded or hot, and restarts a stuck audio helper. You can set quiet hours in which it does nothing. Two extras are off until you add them:
+  - **Caches:** cleared at most once a day, when the Mac is calm and enough can go (10 GB unless you change it), or when the disk is nearly full.
+  - **Memory:** when it's tight, background helpers that hold a lot of it are asked to quit and opened again. Apps with a Dock icon are left alone.
 
 ![Caches page: a chart of the total size, then each app and tool with its size and a tick box](docs/page-caches-sample.png)
 
@@ -47,9 +50,9 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - Slow, pause or quit parts of macOS. The only exceptions are the restart buttons for audio, the Dock and Stage Manager.
 - Touch an app you marked as protected, unless you do it by hand.
 - Stop an app by force, unless you agreed to it. When a forced restart was agreed to because the app was stuck, Defrost checks again first, and asks politely if the app has recovered.
-- Clear a cache by itself, or one that is in use. Everything it clears is ticked and confirmed by you, and checked again right before.
+- Clear a cache that is in use. That's checked again right before. It clears caches by itself only if you switched that on, and never ones it doesn't recognize or ones you set to “Only clear by hand”.
 - Touch logins, cookies, website data or macOS's own caches. Folders it doesn't recognize, downloaded AI models and test browsers never start ticked.
-- Ask for your password, except when you restart macOS audio. That is a system service, and macOS shows the password window itself.
+- Ask for your password by itself. Only restarting macOS audio and clearing file copies from memory need it, and macOS shows the password window.
 
 These rules live in [`Policy.swift`](Sources/DefrostCore/Policy.swift) and are covered by tests.
 

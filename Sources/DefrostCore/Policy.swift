@@ -26,6 +26,21 @@ public enum Policy {
             return !appBundles.contains { p.realPath.hasPrefix($0 + "/") }
         }.sorted { $0.cpu > $1.cpu }
     }
+
+    /// Whether automatic defrost may restart an app to get memory back. Only background helpers without a Dock icon, asked
+    /// politely, one copy, and not while they run command-line programs for you. `pids` are all its processes that are known; `hosts` are the names
+    /// of apps that have started command-line programs.
+    public static func mayRestartAlone(_ a: AppUsage, findings: [Finding], processes: [ProcInfo], hosts: Set<String>, isProtected: Bool, myUID: UInt32, myPID: Int32) -> Bool {
+        guard let file = a.bundlePath?.split(separator: "/").last?.dropLast(4) else { return false }
+        return a.kind == .agent && a.copies == 1 && !a.front && !a.hung && !isProtected && !hosts.contains(String(file)) && !hosts.contains(a.name)
+            && findings.contains { $0.app == a.id && ($0.kind == .memory || $0.kind == .leak) }
+            && processes.count == a.pids.count && processes.allSatisfy { canTouch($0, myUID: myUID, myPID: myPID) }
+    }
+
+    /// Caches that may be cleared without being ticked one by one.
+    public static func routineCaches(_ all: [CacheItem], keep: Set<String>, isProtected: (CacheItem) -> Bool) -> [CacheItem] {
+        all.filter { $0.canClear && $0.routine && $0.mb >= 10 && !keep.contains($0.id) && !isProtected($0) }
+    }
 }
 
 /// Hours in which Defrost does nothing by itself, and says so before you touch a protected app.
