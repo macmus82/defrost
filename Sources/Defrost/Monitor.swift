@@ -101,6 +101,7 @@ final class Monitor {
     /// The item being emptied now.
     private(set) var clearing: String?
     var cachePicks: Set<String> = []
+    private(set) var screenshots: ScreenshotState?
     var toast: Toast?
     var pending: Pending?
     var page: Page = .overview
@@ -490,6 +491,7 @@ final class Monitor {
             case .restartSoundSource: r = await Actions.restartApp(bundleID: "com.rogueamoeba.soundsource", label: "SoundSource")
             case .restartWindowManager: r = await Actions.bounce("WindowManager", label: "Stage Manager")
             case .restartDock: r = await Actions.bounce("Dock", label: "The Dock")
+            case .restartScreenshots: r = await Screenshots.restart()
             case .turnOffJob(let label, _): r = await Actions.setJob(label, on: false)
             case .restartApp(let key, let name): if let a = app(key) { r = await restart(a) } else { r = ActionResult(ok: false, message: "\(name) isn't running.") }
             case .setRate48(let uid, let name):
@@ -513,6 +515,22 @@ final class Monitor {
         log(.action, title, r.message)
         // The panel closes when the password window appears, so the result has to reach you another way.
         if viewers == 0 { notifyResult?(title, r.message) }
+    }
+
+    // MARK: Screenshots
+
+    func refreshScreenshots() async { screenshots = await Task.detached { Screenshots.read() }.value }
+
+    func setInstantScreenshots(_ on: Bool) {
+        let ok = Screenshots.setInstant(on)
+        finish("Save screenshots right away: \(on ? "on" : "off")", ActionResult(ok: ok, message: !ok ? "macOS didn't save the setting." : on ? "Screenshots are now saved right away, without the preview in the corner." : "The preview in the corner is back. Screenshots are saved once it's gone."))
+        Task { await refreshScreenshots() }
+    }
+
+    func saveScreenshotsToPictures() {
+        let ok = Screenshots.setFolder(NSHomeDirectory() + "/Pictures")
+        finish("Screenshot folder", ActionResult(ok: ok, message: ok ? "Screenshots are now saved in Pictures." : "macOS didn't save the setting."))
+        Task { await refreshScreenshots() }
     }
 
     func setJob(_ job: Actions.JobState, on: Bool) {
@@ -912,6 +930,7 @@ final class Monitor {
 
     // MARK: Fixed states for screenshots
 
+    func loadSample(screenshots: ScreenshotState) { self.screenshots = screenshots }
     func loadSample(caches: [CacheItem], samples: [CacheSample]) {
         self.caches = caches; cacheSamples = samples; cachesAt = Date(); cachePicks = Set(caches.filter { $0.routine && $0.mb >= 10 }.map(\.id))
     }

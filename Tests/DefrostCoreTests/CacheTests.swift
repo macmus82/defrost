@@ -85,6 +85,19 @@ import Testing
         #expect(Policy.routineCaches(all, keep: ["kept"]) { $0.id == "protected" }.map(\.id) == ["fine"])
     }
 
+    @Test func judgesTheScreenshotFolder() {
+        #expect(SaveFolder.path(screenshots: nil, general: nil, home: "/Users/me") == "/Users/me/Desktop")
+        #expect(SaveFolder.path(screenshots: "", general: "~/Shots/", home: "/Users/me") == "/Users/me/Shots")
+        #expect(SaveFolder.path(screenshots: "/a", general: "/b", home: "/Users/me") == "/a")
+        let mounts = [SaveFolder.Mount("/", local: true), .init("/Volumes/NAS", local: false), .init("/Volumes/Disk", local: true)]
+        var looked = 0
+        func judge(_ p: String, _ l: (Bool, Bool, Bool) = (true, true, false)) -> SaveFolder { SaveFolder.judge(p, home: "/Users/me", mounts: mounts) { _ in looked += 1; return l } }
+        #expect(judge("/Volumes/NAS/shots") == .network && judge("/Volumes/NAS") == .network && looked == 0)
+        #expect(judge("/Volumes/NASTY") == .fine && judge("/Volumes/Disk/x") == .fine && judge("/Users/me/Desktop") == .fine)
+        #expect(judge("/Users/me/Library/CloudStorage/Dropbox/x") == .cloud && judge("/Users/me/Desktop", (true, true, true)) == .cloud)
+        #expect(judge("/gone", (false, false, false)) == .missing && judge("/locked", (true, false, false)) == .readOnly)
+    }
+
     @Test func onlyQuietHelpersAreRestartedForMemory() {
         var p = ProcInfo(pid: 50, ppid: 1, uid: 501, cpuSeconds: 0, rssMB: 1, path: "/Applications/Helper.app/Contents/MacOS/Helper", cpu: 0); p.exec = p.path
         var good = AppUsage(id: "/Applications/Helper.app", name: "Nice Helper", kind: .agent, bundlePath: "/Applications/Helper.app"); good.pids = [50]

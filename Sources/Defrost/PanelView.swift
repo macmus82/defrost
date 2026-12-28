@@ -89,7 +89,7 @@ struct PanelView: View {
     /// Rogue Amoeba's helper and SoundSource only exist on some Macs.
     private var fixes: [Fix] {
         let helper = monitor.reading?.arkaudiod != nil
-        return (helper ? [.restartArk, .restartAllAudio] : [.restartCoreAudio]) + [.restartWindowManager, .restartDock]
+        return (helper ? [.restartArk, .restartAllAudio] : [.restartCoreAudio]) + [.restartWindowManager, .restartDock, .restartScreenshots]
             + (monitor.apps.contains { $0.name == "SoundSource" } ? [.restartSoundSource] : []) + [.calmHeavyJobs]
     }
 

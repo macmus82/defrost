@@ -441,6 +441,7 @@ private struct SettingsPage: View {
     @Environment(Monitor.self) private var monitor
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @Environment(\.cachesAreSample) private var sample
 
     var body: some View {
         @Bindable var monitor = monitor
@@ -485,6 +486,26 @@ private struct SettingsPage: View {
                 }
             } header: { Text("What defrosting includes") }
             Section {
+                if let s = monitor.screenshots {
+                    Toggle(isOn: Binding(get: { s.instant }, set: { monitor.setInstantScreenshots($0) })) {
+                        Text("Save screenshots right away")
+                        Text("macOS normally waits about 5 seconds, while a preview shows in the corner. Without the preview you can't drag or mark up a screenshot from there.")
+                    }
+                    LabeledContent {
+                        if s.verdict == .fine { Button("Show") { NSWorkspace.shared.open(URL(fileURLWithPath: s.folder)) } } else { Button("Save to Pictures instead") { monitor.saveScreenshotsToPictures() } }
+                    } label: {
+                        Text("Saved in \((s.folder as NSString).abbreviatingWithTildeInPath)")
+                        Text(s.verdict.words)
+                    }
+                } else { Text("Checking…").foregroundStyle(.secondary) }
+                LabeledContent {
+                    Button("Restart…") { monitor.request(.restartScreenshots) }.disabled(monitor.busy.contains(.restartScreenshots))
+                } label: {
+                    Text("Restart screenshots")
+                    Text("For when they are stuck or don't start.")
+                }
+            } header: { Text("Screenshots") } footer: { note("These are macOS's own settings, the same as in the Options menu of the screenshot tools (⇧⌘5).") }
+            Section {
                 AppList(names: monitor.settings.protected.sorted().map { ($0, $0) }, empty: "No app is protected.", verb: "Remove") { monitor.settings.protected.remove($0) }
             } header: { Text("Protected apps") } footer: { note("The Defrost button and automatic defrost leave these alone. Add one from its menu on the Apps page.") }
             if !monitor.settings.calm.isEmpty {
@@ -504,6 +525,7 @@ private struct SettingsPage: View {
             }
         }
         .formStyle(.grouped).scrollContentBackground(.hidden).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
+        .task { if !sample { await monitor.refreshScreenshots() } }
     }
 
     private func note(_ t: String) -> some View { Text(t).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }

@@ -9,6 +9,15 @@ if arguments.contains("--selftest") {
     app.setActivationPolicy(.prohibited)
     Task { @MainActor in exit(await SelfTest.run() ? 0 : 1) }
     app.run()
+} else if arguments.contains("--restart-screenshots") {
+    // The same as the button, for when the menu bar can't be used.
+    app.setActivationPolicy(.prohibited)
+    Task { @MainActor in let r = await Screenshots.restart(); print(r.message); exit(r.ok ? 0 : 1) }
+    app.run()
+} else if arguments.contains("--stubborn") {
+    // The self-test's stuck program: it ignores polite requests to end.
+    signal(SIGTERM, SIG_IGN)
+    sleep(60)
 } else if arguments.contains("--dummy") {
     // The self-test's throwaway app: an empty window out of sight.
     app.setActivationPolicy(.accessory)

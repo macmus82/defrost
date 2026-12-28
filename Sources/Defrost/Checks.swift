@@ -130,11 +130,32 @@ enum SelfTest {
         _ = await Shell.run("/bin/launchctl", ["enable", "gui/\(getuid())/\(label)"])
         try? FileManager.default.removeItem(at: folder)
 
+        // Screenshot settings, in a settings file of its own
+        let own = "local.defrost.selftest.\(getpid())"
+        let start = Screenshots.read(own)
+        check("screenshots start with macOS's settings", !start.instant && start.folder == NSHomeDirectory() + "/Desktop", start.folder)
+        let on1 = Screenshots.setInstant(true, own) && Screenshots.read(own).instant, off1 = Screenshots.setInstant(false, own) && !Screenshots.read(own).instant
+        check("screenshots saved right away, and back", on1 && off1)
+        check("screenshot folder", Screenshots.setFolder("/tmp", own) && Screenshots.read(own).folder == "/tmp" && Screenshots.read(own).verdict == .fine)
+        check("sees mounted disks", Screenshots.mounts().contains { $0.path == "/" && $0.local }, "\(Screenshots.mounts().count), \(Screenshots.mounts().filter { !$0.local }.count) not on this Mac")
+        // A stand-in that ignores polite requests, as a stuck program does.
+        let stuckName = "dfstuck\(getpid() % 100000)", stuckPath = FileManager.default.temporaryDirectory.appending(path: stuckName).path
+        try? FileManager.default.copyItem(atPath: Bundle.main.executablePath ?? CommandLine.arguments[0], toPath: stuckPath)
+        let stuck = Process(); stuck.executableURL = URL(fileURLWithPath: stuckPath); stuck.arguments = ["--stubborn"]
+        do {
+            try stuck.run(); try? await Task.sleep(for: .milliseconds(500))
+            let was = stuck.isRunning, gone = await Screenshots.stop(stuckName)
+            check("stops a stuck program", was && gone && !stuck.isRunning)
+        } catch { check("stops a stuck program", false, "\(error)") }
+        try? FileManager.default.removeItem(atPath: stuckPath)
+
         // Read-only checks against the real machine
+        let shots = Screenshots.read()
+        check("reads screenshot settings", !shots.folder.isEmpty, "right away: \(shots.instant), folder: \(shots.verdict.rawValue)")
         let ark = await Shell.run("/bin/launchctl", ["print", "gui/\(getuid())/com.rogueamoeba.arkaudiod"])
         if FileManager.default.fileExists(atPath: "/Library/LaunchAgents/com.rogueamoeba.arkaudiod.plist") { check("audio helper job exists under the name Defrost restarts", ark.ok) }
         else { skip("audio helper", "no Rogue Amoeba audio app here") }
-        for n in ["coreaudiod", "Dock", "WindowManager"] { let found = await Actions.pid(of: n); check("finds \(n)", found != nil) }
+        for n in ["coreaudiod", "Dock", "WindowManager", "SystemUIServer"] { let found = await Actions.pid(of: n); check("finds \(n)", found != nil) }
         let slice = await LogReader().next()
         check("reads the system log", slice.complete, "\(slice.pings) pings, \(slice.fences) stalls, \(slice.switches.count) switches in \(Int(slice.minutes * 60)) s")
         let w = await WindowState.probe()
@@ -159,6 +180,8 @@ enum SelfTest {
         let past = await monitor.store.vitals(since: Date().addingTimeInterval(-86400))
         if FileManager.default.fileExists(atPath: Store.freezeWatch.path) { check("reads FreezeWatch history", !past.isEmpty, "\(past.count) minutes") }
         else { skip("FreezeWatch history", "FreezeWatch isn't installed") }
+        _ = await Shell.run("/usr/bin/defaults", ["delete", own])
+        try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(own).plist")
         print(good ? "All checks passed." : "Some checks failed.")
         return good
     }
@@ -302,7 +325,7 @@ enum Snapshots {
         await save(PageView(page: .apps).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 820), folder.appending(path: "page-apps-sample.png"), dark: true)
         await save(DashboardView().environment(bad), CGSize(width: 980, height: 700), folder.appending(path: "dashboard-sample.png"), dark: false)
         await save(PageView(page: .caches).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 860), folder.appending(path: "page-caches-sample.png"), dark: true)
-        await save(PageView(page: .settings).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 1100), folder.appending(path: "page-settings-sample.png"), dark: true)
+        await save(PageView(page: .settings).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 1400), folder.appending(path: "page-settings-sample.png"), dark: true)
         bad.request(.restartArk)
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-question.png"), dark: false)
     }
@@ -338,6 +361,7 @@ enum Snapshots {
         let caches = [cache("Photo Studio", .app, 6300, usedBy: ["Photo Studio"]), cache("Web Browser", .app, 2150), cache("Music Player", .app, 940), cache("com.example.removed-app", .app, 410),
                       cache("uv (Python packages)", .developer, 9800, "Downloaded again when needed."), cache("Go builds", .developer, 1900, "The next build takes longer."), cache("Hugging Face models", .developer, 14200, "AI models, often many gigabytes to download again.", routine: false),
                       cache("oldthing", .unsure, 120, "Defrost doesn't know what made this. Look inside first.", routine: false)]
+        m.loadSample(screenshots: ScreenshotState(instant: false, folder: "/Volumes/Office/Screenshots", verdict: .network))
         let total = caches.map(\.mb).reduce(0, +)
         m.loadSample(caches: caches, samples: (0...56).map { i in
             let part = Double(i) / 56

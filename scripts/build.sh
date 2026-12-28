@@ -21,8 +21,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Defrost</string>
   <key>CFBundleIconFile</key><string>Defrost</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>2.2</string>
-  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleShortVersionString</key><string>2.3</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -36,6 +36,7 @@ if [ "${1:-}" = "--install" ]; then
   # Ask the running copy to quit first, so that it resumes anything it has paused.
   if pgrep -x Defrost >/dev/null; then osascript -e 'tell application id "local.defrost" to quit' >/dev/null 2>&1 || true; for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Defrost >/dev/null || break; sleep 0.5; done; fi
   mkdir -p "$HOME/Applications"; rm -rf "$DEST"; cp -R "$APP" "$DEST"
-  open "$DEST"
+  # macOS can refuse for a moment while the old copy is still closing.
+  for i in 1 2 3 4 5; do open "$DEST" 2>/dev/null && break; [ $i = 5 ] && { echo "Installed $DEST, but it did not open"; exit 1; }; sleep 1; done
   echo "Installed and opened $DEST"
 fi

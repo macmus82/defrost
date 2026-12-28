@@ -114,7 +114,7 @@ public struct Reading: Sendable {
 
 public enum Fix: Hashable, Codable, Sendable {
     case restartArk, restartCoreAudio, restartAllAudio, restartSoundSource
-    case restartWindowManager, restartDock
+    case restartWindowManager, restartDock, restartScreenshots
     case calmHeavyJobs
     /// Turns a background job off and keeps it off.
     case turnOffJob(label: String, name: String)

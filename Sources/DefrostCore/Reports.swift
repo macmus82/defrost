@@ -83,6 +83,7 @@ public enum Explain {
         "ReportCrash": "Writes a report because a program crashed.", "spindump": "Writes a report because a program hung.",
         "launchd": "Starts and watches every other program.", "sysmond": "Collects numbers for tools like Activity Monitor.",
         "Dock": "The Dock, Mission Control and desktop pictures.", "WindowManager": "Stage Manager and window tiling.",
+        "SystemUIServer": "Listens for the screenshot shortcuts and shows some menu bar items.", "screencaptureui": "Shows the screenshot tools and the preview in the corner. It closes by itself after a screenshot.",
         "tccd": "Checks which apps may use your camera, files and so on.", "sharingd": "AirDrop, Handoff and other sharing.", "bluetoothd": "Bluetooth.", "powerd": "Power and sleep.",
     ]
     private static let prefixes: [(String, String)] = [("spotlightknowledged", spotlight), ("com.apple.WebKit", "Runs web pages for Safari and other apps that show them."), ("XProtect", security), ("mdworker", spotlight), ("com.apple.CoreSimulator", "The iPhone and iPad simulator.")]

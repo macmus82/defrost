@@ -35,7 +35,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Slow down** an app or a process. It keeps running, but only on the efficiency cores. You can undo it.
 - **Pause, quit or restart** an app or a process. Pausing can be undone too.
 - **Keep an app slow** whenever it isn't in front.
-- **Restart** macOS audio, the Dock or Stage Manager when they are stuck.
+- **Restart** macOS audio, the Dock, Stage Manager or screenshots when they are stuck.
+- **Speed up screenshots:** save them right away instead of after the preview in the corner is gone, which takes about 5 seconds. It also tells you when they are saved to a network drive or a synced folder.
 - **Turn background jobs off and on.**
 - **Clear caches** of the apps and tools you tick: web caches inside apps, compiled graphics code, and downloads of uv, npm, Homebrew, Go, Xcode and others.
 - **Free up memory:** clear the copies of files macOS keeps there. macOS asks for your password.
@@ -47,7 +48,7 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 
 ## What it never does
 
-- Slow, pause or quit parts of macOS. The only exceptions are the restart buttons for audio, the Dock and Stage Manager.
+- Slow, pause or quit parts of macOS. The only exceptions are the restart buttons for audio, the Dock, Stage Manager and screenshots.
 - Touch an app you marked as protected, unless you do it by hand.
 - Stop an app by force, unless you agreed to it. When a forced restart was agreed to because the app was stuck, Defrost checks again first, and asks politely if the app has recovered.
 - Clear a cache that is in use. That's checked again right before. It clears caches by itself only if you switched that on, and never ones it doesn't recognize or ones you set to “Only clear by hand”.
@@ -97,6 +98,7 @@ swift test                                                       # parsing, grou
 scripts/build.sh                                                 # builds build/Defrost.app
 build/Defrost.app/Contents/MacOS/Defrost --selftest              # tries every control on throwaway processes
 build/Defrost.app/Contents/MacOS/Defrost --snapshot <folder>     # draws every screen to image files
+build/Defrost.app/Contents/MacOS/Defrost --restart-screenshots   # the same as the button
 open -n build/Defrost.app --args --measure <file>                # measures caches; stops at a folder if macOS asks for permission
 ```
 
