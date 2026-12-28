@@ -187,8 +187,13 @@ struct HeldList: View {
     }
 }
 
-/// The question, the result of the last action, or the display countdown. Sits at the bottom of both windows.
-struct BottomBar: View {
+extension View {
+    /// Dims what's behind an open question, so the question is what you see.
+    func waitsForAnswer(_ waiting: Bool) -> some View { opacity(waiting ? 0.35 : 1).disabled(waiting) }
+}
+
+/// The question, the result of the last action, or the display countdown. Sits at the top of both windows.
+struct MessageBar: View {
     @Environment(Monitor.self) private var monitor
     /// The panel shows the plan in place of its list instead, because it has no room to spare.
     var showsPlan = true

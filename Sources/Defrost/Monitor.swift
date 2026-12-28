@@ -483,13 +483,15 @@ final class Monitor {
         guard !busy.contains(fix) else { return }
         busy.insert(fix)
         Task {
-            let r: ActionResult
+            var r: ActionResult
             switch fix {
             case .restartArk: r = await Actions.restartArk()
             case .restartCoreAudio: r = await Actions.restartCoreAudio()
             case .restartAllAudio: r = await Actions.restartAllAudio()
             case .restartSoundSource: r = await Actions.restartApp(bundleID: "com.rogueamoeba.soundsource", label: "SoundSource")
-            case .restartWindowManager: r = await Actions.bounce("WindowManager", label: "Stage Manager")
+            case .restartWindowManager:
+                r = await Actions.bounce("WindowManager", label: "Stage Manager")
+                if r.ok { r.message = "Stage Manager restarted. It takes less than a second, so you may not have seen it." }
             case .restartDock: r = await Actions.bounce("Dock", label: "The Dock")
             case .restartScreenshots: r = await Screenshots.restart()
             case .turnOffJob(let label, _): r = await Actions.setJob(label, on: false)

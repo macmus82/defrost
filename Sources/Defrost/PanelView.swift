@@ -8,6 +8,9 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+            // Questions and results go above the list: at the bottom they were missed, and it looked as if a button did nothing.
+            MessageBar(showsPlan: false).padding(.horizontal, 12).padding(.bottom, monitor.pending == nil && monitor.toast == nil && monitor.trial == nil ? 0 : 10)
+            Group {
             if let plan = monitor.plan {
                 VStack { PlanCard(items: plan, maxHeight: 440).padding(.horizontal, 12); Spacer(minLength: 0) }.frame(height: 560)
             } else {
@@ -26,7 +29,8 @@ struct PanelView: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: 560)
             }
-            BottomBar(showsPlan: false).padding(.horizontal, 12).padding(.bottom, monitor.pending == nil && monitor.toast == nil && monitor.trial == nil ? 0 : 10)
+            }
+            .waitsForAnswer(monitor.pending != nil)
             Divider()
             footer.padding(.horizontal, 12).padding(.vertical, 8)
         }

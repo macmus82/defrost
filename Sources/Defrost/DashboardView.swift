@@ -15,7 +15,8 @@ struct DashboardView: View {
             .navigationSplitViewColumnWidth(190)
         } detail: {
             PageView(page: monitor.page)
-                .safeAreaInset(edge: .bottom) { BottomBar().padding(12).frame(maxWidth: 560) }
+                .waitsForAnswer(monitor.pending != nil)
+                .safeAreaInset(edge: .top, spacing: 0) { MessageBar().frame(maxWidth: 560).padding(.horizontal, 12).padding(.top, monitor.pending == nil && monitor.toast == nil && monitor.trial == nil && monitor.plan == nil ? 0 : 12) }
                 .navigationTitle(monitor.page.rawValue)
         }
     }
