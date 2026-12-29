@@ -18,7 +18,8 @@ if arguments.contains("--selftest") {
     // The self-test's stuck program: it ignores polite requests to end.
     signal(SIGTERM, SIG_IGN)
     sleep(60)
-} else if arguments.contains("--dummy") {
+} else if arguments.contains("--dummy") || Bundle.main.bundleIdentifier == "local.defrost.dummy" {
+    // Restarting it drops the argument, and then it must not become a second Defrost that writes into the real history.
     // The self-test's throwaway app: an empty window out of sight.
     app.setActivationPolicy(.accessory)
     let w = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 80, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
