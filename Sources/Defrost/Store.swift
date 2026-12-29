@@ -19,6 +19,8 @@ struct HeldProcess: Codable, Hashable, Identifiable, Sendable {
     var slowed: Bool
     /// The app it belongs to, so that an app with thirty helpers shows as one line.
     var app: String? = nil
+    /// Set when the whole app was slowed by hand, so that helpers it starts later are slowed too.
+    var appID: String? = nil
     var id: Int32 { pid }
 }
 
@@ -45,6 +47,8 @@ struct Settings: Codable, Equatable {
     var ignored: Set<String> = []
     /// Apps kept slow whenever they aren't in front, by id.
     var calm: Set<String> = []
+    /// You said no to opening at login, so it isn't asked again.
+    var loginDeclined = false
 
     init() {}
     // Missing keys fall back to defaults, so adding a setting later doesn't wipe the others.
@@ -58,6 +62,7 @@ struct Settings: Codable, Equatable {
             autoDefrost = autoRestartArk || autoCalm
             if !autoDefrost { autoRestartArk = true; autoCalm = true }
         }
+        loginDeclined = get(.loginDeclined, false)
         clearCaches = get(.clearCaches, false); clearMemory = get(.clearMemory, false)
         cacheLimitGB = max(1, (try? c.decode(Int.self, forKey: .cacheLimitGB)) ?? 10)
         quiet = (try? c.decode(QuietHours.self, forKey: .quiet)) ?? QuietHours()
@@ -165,13 +170,20 @@ final class Store: @unchecked Sendable {
 
     func append(_ m: MinuteRecord) { append(m, to: "minutes-\(Self.day.string(from: m.date)).jsonl") }
 
+    /// When Defrost last wrote down a minute.
+    func lastMinute() -> Date? {
+        struct Stamp: Decodable { var date: Date }
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path)) ?? []).filter { $0.hasPrefix("minutes-") && $0.hasSuffix(".jsonl") }.sorted()
+        return files.last.flatMap { lines(Stamp.self, Self.folder.appending(path: $0)).last?.date }
+    }
+
     private func lines<T: Decodable>(_ type: T.Type, _ url: URL) -> [T] {
         guard let d = try? Data(contentsOf: url) else { return [] }
         let dec = JSONDecoder()
         return d.split(separator: 10).compactMap { try? dec.decode(type, from: $0) }
     }
 
-    func loadEvents() -> [TimelineEvent] { Array(lines(TimelineEvent.self, Self.folder.appending(path: "events.jsonl")).suffix(500)) }
+    func loadEvents() -> [TimelineEvent] { Array(lines(TimelineEvent.self, Self.folder.appending(path: "events.jsonl")).sorted { $0.date < $1.date }.suffix(500)) }
 
     /// History before Defrost existed comes from FreezeWatch's logs.
     func vitals(since: Date) async -> [Vitals] {

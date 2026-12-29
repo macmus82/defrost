@@ -68,8 +68,27 @@ enum SelfTest {
             check("can slow it, but not restart it", monitor.canSlow(both) && !monitor.canRestart(both))
             monitor.slow(both)
             check("slows all of its processes", pair.allSatisfy { monitor.isHeld($0.processIdentifier)?.slowed == true })
+            let late = Process(); late.executableURL = URL(fileURLWithPath: "/usr/bin/yes"); late.standardOutput = FileHandle(forWritingAtPath: "/dev/null"); try! late.run()
+            try? await Task.sleep(for: .milliseconds(300))
+            if let again = await sampler.sample() {
+                monitor.loadSample(reading: again.reading, live: [], procs: again.procs, table: again.table, apps: again.apps, findings: [], issues: [], held: monitor.held, events: [])
+                monitor.followSlowedApps()
+                check("a helper started later is slowed too", monitor.isHeld(late.processIdentifier)?.slowed == true)
+                if let q = again.table[late.processIdentifier] {
+                    monitor.request(.normal, q); monitor.followSlowedApps()
+                    check("unless you set that one back yourself", monitor.isHeld(late.processIdentifier) == nil && monitor.held.count == 2)
+                }
+            } else { check("a helper started later is slowed too", false, "no sample") }
+            late.terminate()
             monitor.unslow(both)
             check("and sets them back", monitor.held.isEmpty)
+            func busy(_ load: Double) -> Reading { var r = look.reading; r.date = Date(); r.load1 = load; return r }
+            func show(_ load: Double) { monitor.loadSample(reading: busy(load), live: [busy(load)], procs: look.procs, table: look.table, apps: look.apps, findings: [], issues: [], held: monitor.held, events: monitor.events) }
+            show(42); monitor.followUp("Test", monitor.probes([.load]), after: 0.3)
+            check("says it's checking whether a fix helped", monitor.lastFix != nil && monitor.lastFix?.verdict == nil)
+            show(11); try? await Task.sleep(for: .milliseconds(700))
+            check("then says what changed", monitor.lastFix?.verdict == .better && monitor.events.last?.detail == "Load went from 42 to 11.", monitor.lastFix?.text ?? "nothing")
+            monitor.lastFix = nil
             monitor.makePlan()
             let mine = monitor.plan?.first { $0.id == "slow:yes" }
             check("the Defrost plan finds it, and changes nothing yet", mine?.on == true && monitor.held.isEmpty, "\(monitor.plan?.count ?? 0) in the plan")
@@ -326,6 +345,10 @@ enum Snapshots {
         await save(DashboardView().environment(bad), CGSize(width: 980, height: 700), folder.appending(path: "dashboard-sample.png"), dark: false)
         await save(PageView(page: .caches).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 860), folder.appending(path: "page-caches-sample.png"), dark: true)
         await save(PageView(page: .settings).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 820, height: 1400), folder.appending(path: "page-settings-sample.png"), dark: true)
+        bad.opensAtLogin = false; bad.lastFix = FollowUp(fix: "Calm heavy jobs", verdict: .better, text: "Load went from 148 to 31.")
+        await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-after-fix.png"), dark: true)
+        bad.opensAtLogin = true; bad.lastFix = nil
+        await save(BannerView(severity: .tip, title: "I wasn't watching for a while", detail: "Defrost wasn't open from Mon 16:07 to Tue 13:55, so nothing was noticed or recorded then.", fix: .openAtLogin, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample-gap.png"), dark: true)
         bad.request(.restartArk)
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-question.png"), dark: false)
     }

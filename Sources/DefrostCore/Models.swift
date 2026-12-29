@@ -116,6 +116,7 @@ public enum Fix: Hashable, Codable, Sendable {
     case restartArk, restartCoreAudio, restartAllAudio, restartSoundSource
     case restartWindowManager, restartDock, restartScreenshots
     case calmHeavyJobs
+    case openAtLogin
     /// Turns a background job off and keeps it off.
     case turnOffJob(label: String, name: String)
     case restartApp(key: String, name: String), slowApp(key: String, name: String)

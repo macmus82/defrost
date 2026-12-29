@@ -1,6 +1,5 @@
 import Charts
 import DefrostCore
-import ServiceManagement
 import SwiftUI
 
 struct DashboardView: View {
@@ -72,6 +71,8 @@ private struct OverviewPage: View {
                 Spacer()
                 DefrostButton()
             }
+            LoginCard()
+            FollowUpCard()
             ForEach(monitor.issues) { IssueCard(issue: $0) }
             HStack { Text("Weighing on your Mac").font(.headline); Spacer(); Button("All apps") { monitor.page = .apps }.buttonStyle(.link) }
             Card { VStack(spacing: 4) { ForEach(monitor.weighing.prefix(5)) { CompactAppRow(app: $0) } } }
@@ -440,7 +441,6 @@ private struct JobsPage: View {
 
 private struct SettingsPage: View {
     @Environment(Monitor.self) private var monitor
-    @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @Environment(\.cachesAreSample) private var sample
 
@@ -448,9 +448,9 @@ private struct SettingsPage: View {
         @Bindable var monitor = monitor
         Form {
             Section("General") {
-                Toggle("Open at login", isOn: Binding(get: { atLogin }, set: setLogin))
+                Toggle("Open at login", isOn: Binding(get: { monitor.opensAtLogin }, set: { let r = monitor.setLogin($0); loginError = r.ok ? nil : r.message; if r.ok, !$0 { monitor.settings.loginDeclined = true } }))
                 if let loginError { Text(loginError).font(.callout).foregroundStyle(Color.bad) }
-                Toggle("Show an alert when there's a problem", isOn: $monitor.settings.notify)
+                Toggle("Show an alert when a problem lasts or gets serious", isOn: $monitor.settings.notify)
                 Toggle("Show the load next to the menu bar icon", isOn: $monitor.settings.showLoad)
                 Toggle("Open the panel with ⌃⌥⌘D", isOn: $monitor.settings.hotkey)
             }
@@ -526,7 +526,7 @@ private struct SettingsPage: View {
             }
         }
         .formStyle(.grouped).scrollContentBackground(.hidden).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
-        .task { if !sample { await monitor.refreshScreenshots() } }
+        .task { if !sample { monitor.refreshLogin(); await monitor.refreshScreenshots() } }
     }
 
     private func note(_ t: String) -> some View { Text(t).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
@@ -542,11 +542,6 @@ private struct SettingsPage: View {
         }
     }
 
-    private func setLogin(_ on: Bool) {
-        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; loginError = nil }
-        catch { loginError = "macOS didn't allow this: \(error.localizedDescription)" }
-        atLogin = SMAppService.mainApp.status == .enabled
-    }
 }
 
 private struct AppList: View {

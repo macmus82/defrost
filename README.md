@@ -7,7 +7,7 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **It judges every app by the same rules.** There is no list of known offenders.
 - **Nothing happens behind your back.** The Defrost button shows a plan, and you tick what should happen. It acts by itself only if you switch that on, and notes everything it did.
 - **Nothing leaves your Mac.** There is no network code in it, no account and no analytics.
-- **Light:** about 1% of one core and 30 MB in the background, measured on an M4 Max.
+- **Light:** about 2% of one core and 30 MB in the background, measured on an M4 Max.
 
 | When your Mac struggles | The plan |
 |---|---|
@@ -32,7 +32,10 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 ## What it can do
 
 - **Defrost:** makes a list of fixes for what's wrong right now. Anything that could cost you unsaved work starts unticked.
-- **Slow down** an app or a process. It keeps running, but only on the efficiency cores. You can undo it.
+- **Slow down** an app or a process. It keeps running, but only on the efficiency cores. Helpers the app starts later are slowed too. You can undo it.
+- **Tell you whether it helped:** a minute or so after a fix it measures again and says what changed, such as “Load went from 42 to 11”, or that nothing did.
+- **Interrupt you only when it matters:** a problem that comes and goes counts as one, and a warning shows up when it lasts. Serious ones show up right away.
+- **Open at login**, if you say yes. When it wasn't running for a while, it tells you from when to when.
 - **Pause, quit or restart** an app or a process. Pausing can be undone too.
 - **Keep an app slow** whenever it isn't in front.
 - **Restart** macOS audio, the Dock, Stage Manager or screenshots when they are stuck.

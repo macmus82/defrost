@@ -103,6 +103,8 @@ final class Monitor {
     var cachePicks: Set<String> = []
     private(set) var screenshots: ScreenshotState?
     var toast: Toast?
+    var lastFix: FollowUp?
+    var opensAtLogin = true
     var pending: Pending?
     var page: Page = .overview
     var settings: Settings { didSet { if settings != oldValue { settingsChanged = Date(); if !settings.autoDefrost || !settings.autoCalm { restoreAutoSlowed() }; store.saveSettings(settings); onSettings?(); refreshTips() } } }
@@ -113,6 +115,8 @@ final class Monitor {
     @ObservationIgnored var onSettings: (() -> Void)?
     @ObservationIgnored var openDashboard: ((Page) -> Void)?
     @ObservationIgnored var notify: ((Issue) -> Void)?
+    @ObservationIgnored var notifyGap: ((String, Bool) -> Void)?
+    @ObservationIgnored var following: Task<Void, Never>?
     @ObservationIgnored var notifyResult: ((String, String) -> Void)?
     /// Number of our windows on screen. Sampling is faster while someone is looking.
     @ObservationIgnored var viewers = 0 { didSet { if viewers > oldValue { wake() } } }
@@ -120,6 +124,9 @@ final class Monitor {
     @ObservationIgnored private let sampler = SystemSampler()
     @ObservationIgnored private let logs = LogReader()
     @ObservationIgnored private var engine = RuleEngine()
+    @ObservationIgnored private var episodes = EpisodeTracker()
+    /// Helpers you set back to normal by hand while the rest of their app stays slow.
+    @ObservationIgnored private var spared: Set<Int32> = []
     @ObservationIgnored private var culprits = CulpritEngine()
     @ObservationIgnored private(set) var table: [Int32: ProcInfo] = [:]
     @ObservationIgnored private var appMinute: [String: AppMinute.Row] = [:]
@@ -159,6 +166,7 @@ final class Monitor {
 
     func start() {
         displays = Displays.read()
+        if store.writes { refreshLogin(); noteGap() }
         store.tidy(events: events)
         tasks = [
             Task { [weak self] in
@@ -215,7 +223,9 @@ final class Monitor {
     }
 
     func stop() {
-        tasks.forEach { $0.cancel() }
+        tasks.forEach { $0.cancel() }; following?.cancel()
+        // What is still going on hasn't ended, but its story ends here.
+        for e in episodes.closeAll() { log(.cleared, "Last seen: \(e.title)", e.text + " Then Defrost was closed.", at: e.to) }
         // Nothing may stay frozen with no app left to unfreeze it.
         for h in held where h.paused && executablePath(h.pid) == h.path { _ = Actions.setPaused(h.pid, false) }
         // The same goes for apps that would never be sped up again when they come to the front.
@@ -253,6 +263,7 @@ final class Monitor {
             .sorted { ($0.serious ? 1 : 0, $1.since, $1.id) > ($1.serious ? 1 : 0, $0.since, $0.id) }
         apply(engine.evaluate(r, apps: all, findings: findings, windowOwners: windows.owners.map { ($0.name, $0.count) }))
         followCalmRules()
+        followSlowedApps()
         record(r)
         await autopilot(r)
         onStatus?()
@@ -290,15 +301,10 @@ final class Monitor {
     // MARK: Issues
 
     func apply(_ new: [Issue]) {
-        let old = Dictionary(uniqueKeysWithValues: issues.map { ($0.id, $0) })
-        for i in new where old[i.id] == nil || old[i.id]!.severity < i.severity {
-            log(.problem, i.title, i.detail)
-            notify?(i)
-        }
-        for i in issues where !new.contains(where: { $0.id == i.id }) {
-            let m = Int(Date().timeIntervalSince(i.since) / 60)
-            log(.cleared, "Over: \(i.title)", m < 1 ? "Lasted under a minute." : "Lasted about \(m) min.")
-        }
+        let step = episodes.take(new, at: Date()), new = step.issues
+        for e in step.ended { log(.cleared, "Over: \(e.title)", e.text, at: e.to) }
+        for i in step.began { log(.problem, i.title, i.detail) }
+        for i in step.announce { notify?(i) }
         if !autoSlowed.isEmpty, !new.contains(where: { Self.overloads.contains($0.id) }) { restoreAutoSlowed() }
         if issues != new { issues = new }
     }
@@ -356,9 +362,10 @@ final class Monitor {
         return await Task.detached { LookBack.rank(m) }.value
     }
 
-    func log(_ kind: TimelineEvent.Kind, _ title: String, _ detail: String) {
-        let e = TimelineEvent(date: Date(), kind: kind, title: title, detail: detail)
-        events.append(e)
+    /// `at` is for things that are only certain a while after they happened, such as the end of a problem.
+    func log(_ kind: TimelineEvent.Kind, _ title: String, _ detail: String, at date: Date = Date()) {
+        let e = TimelineEvent(date: date, kind: kind, title: title, detail: detail)
+        events.insert(e, at: (events.lastIndex { $0.date <= date } ?? -1) + 1)
         if events.count > 500 { events.removeFirst(events.count - 500) }
         store.append(e, to: "events.jsonl")
     }
@@ -390,9 +397,9 @@ final class Monitor {
             let c = calmCandidates()
             if !c.isEmpty {
                 lastAuto["calm"] = r.date
-                let slowed = slowDown(c)
+                let before = probes([.load]), slowed = slowDown(c)
                 autoSlowed.formUnion(slowed)
-                if !slowed.isEmpty { log(.note, Self.autoTitle, "Slowed heavy jobs until the overload is over.") }
+                if !slowed.isEmpty { log(.note, Self.autoTitle, "Slowed heavy jobs until the overload is over."); followUp("Slowed heavy jobs", before) }
             }
         }
         if settings.clearMemory, due("memory"), issues.contains(where: { $0.id == "memory" }) {
@@ -461,10 +468,12 @@ final class Monitor {
             pending = Pending(title: "Calm \(c.count) heavy job\(c.count == 1 ? "" : "s")?",
                               message: "\(names). They keep running, but only on the efficiency cores, until you set them back to normal.", button: "Calm") { [weak self] in
                 guard let self else { return }
-                let done = self.slowDown(c)
+                let before = self.probes(for: fix), done = self.slowDown(c)
+                if !done.isEmpty { self.followUp(fix.info.title, before) }
                 self.toast = Toast(ok: done.count == c.count, message: done.count == c.count ? "Slowed \(done.count) job\(done.count == 1 ? "" : "s"). Undo it in the list of slowed jobs." : "Slowed \(done.count) of \(c.count). The others had ended or macOS didn't allow it.")
             }
         case .slowApp(let key, _): if let a = app(key) { slow(a) }
+        case .openAtLogin: finish(fix.info.title, setLogin(true))
         case .restartApp(let key, _):
             guard let a = app(key) else { return }
             let lost = a.hung ? "It has stopped responding, so it can't save anything. Unsaved work in it is lost." : "It's asked to quit, and may ask you to save first."
@@ -482,6 +491,7 @@ final class Monitor {
     func perform(_ fix: Fix) {
         guard !busy.contains(fix) else { return }
         busy.insert(fix)
+        let before = probes(for: fix)
         Task {
             var r: ActionResult
             switch fix {
@@ -500,10 +510,11 @@ final class Monitor {
                 let got = await AudioProbe.setRate(uid: uid, to: 48_000)
                 r = got == 48_000 ? ActionResult(ok: true, message: "\(name) now runs at 48 kHz.")
                     : ActionResult(ok: false, message: "\(name) didn't accept 48 kHz. Change it in Loopback instead.")
-            case .calmHeavyJobs, .slowApp, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches: r = ActionResult(ok: true, message: "")
+            case .calmHeavyJobs, .openAtLogin, .slowApp, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches: r = ActionResult(ok: true, message: "")
             }
             busy.remove(fix)
             finish(fix.info.title, r)
+            if r.ok { followUp(fix.info.title, before) }
             switch fix {
             case .setRate48, .restartCoreAudio, .restartAllAudio: await refreshAudio()
             case .turnOffJob: await refreshJobs()
@@ -512,7 +523,7 @@ final class Monitor {
         }
     }
 
-    private func finish(_ title: String, _ r: ActionResult) {
+    func finish(_ title: String, _ r: ActionResult) {
         toast = Toast(ok: r.ok, message: r.message)
         log(.action, title, r.message)
         // The panel closes when the password window appears, so the result has to reach you another way.
@@ -568,10 +579,11 @@ final class Monitor {
         return done
     }
 
-    private func hold(_ p: ProcInfo, slow: Bool?, pause: Bool?, app: String? = nil) -> HeldProcess? {
+    private func hold(_ p: ProcInfo, slow: Bool?, pause: Bool?, app: String? = nil, appID: String? = nil) -> HeldProcess? {
         // The id may have been handed to another program since the list was drawn.
         guard canTouch(p), let path = executablePath(p.pid), path == p.exec else { return nil }
         var h = isHeld(p.pid) ?? HeldProcess(pid: p.pid, path: path, name: p.name, paused: false, slowed: false, app: app)
+        if let appID { h.appID = appID }
         if let slow { guard Actions.setSlow(p.pid, slow) else { return nil }; h.slowed = slow }
         if let pause { guard Actions.setPaused(p.pid, pause) else { return nil }; h.paused = pause }
         held.removeAll { $0.pid == p.pid }
@@ -606,7 +618,7 @@ final class Monitor {
         let quiet = quietNote(p.appName ?? p.name)
         switch op {
         case .slow: go("Slow down \(p.name)", "\(p.name) now runs only on the efficiency cores. Its CPU% may stay high, but it leaves the fast cores free.") { hold(p, slow: true, pause: nil) != nil }
-        case .normal: go("Normal speed for \(p.name)", "\(p.name) is back to normal speed.") { hold(p, slow: false, pause: nil) != nil }
+        case .normal: go("Normal speed for \(p.name)", "\(p.name) is back to normal speed.") { spared.insert(p.pid); return hold(p, slow: false, pause: nil) != nil }
         case .resume: go("Resume \(p.name)", "\(p.name) is running again.") { hold(p, slow: nil, pause: false) != nil }
         case .pause:
             pending = Pending(title: "Pause \(p.name)?", message: "It freezes completely until you resume it. Network connections it has open may time out." + quiet, button: "Pause") { [weak self] in
@@ -669,10 +681,22 @@ final class Monitor {
     /// With several copies running, only one would be opened again, without its document. So that isn't offered.
     func canRestart(_ a: AppUsage) -> Bool { a.kind != .macOS && a.copies == 1 && (a.bundlePath != nil || !a.jobs.isEmpty) && canSlow(a) }
 
-    private func slowQuietly(_ a: AppUsage) -> Int { a.pids.compactMap { table[$0] }.filter { isHeld($0.pid)?.slowed != true && hold($0, slow: true, pause: nil, app: a.name) != nil }.count }
+    private func slowQuietly(_ a: AppUsage) -> Int { a.pids.compactMap { table[$0] }.filter { isHeld($0.pid)?.slowed != true && hold($0, slow: true, pause: nil, app: a.name, appID: a.id) != nil }.count }
+
+    /// Apps start new helpers all the time, and those begin at full speed. This slows the ones of apps you slowed.
+    func followSlowedApps() {
+        spared.formIntersection(table.keys)
+        let slow = Set(held.filter(\.slowed).compactMap(\.appID))
+        guard !slow.isEmpty else { return }
+        for a in apps where slow.contains(a.id) && a.kind != .macOS {
+            for p in a.pids where isHeld(p) == nil && !spared.contains(p) { if let i = table[p] { _ = hold(i, slow: true, pause: nil, app: a.name, appID: a.id) } }
+        }
+    }
 
     func slow(_ a: AppUsage) {
-        let n = slowQuietly(a), ok = n > 0 || isSlowed(a)
+        spared.subtract(a.pids)
+        let before = probes([.load]), n = slowQuietly(a), ok = n > 0 || isSlowed(a)
+        if n > 0 { followUp("Slow down \(a.name)", before) }
         finish("Slow down \(a.name)", ActionResult(ok: ok, message: ok ? "\(a.name) now runs only on the efficiency cores. Its CPU% may stay high, but it leaves the fast cores free." : "macOS didn't allow slowing \(a.name)."))
     }
     func unslow(_ a: AppUsage) {
@@ -785,6 +809,8 @@ final class Monitor {
         plan = nil
         guard !chosen.isEmpty else { return }
         defrosting = true
+        // Clearing files doesn't change how busy the Mac is, so there's nothing to compare after only that.
+        let before = chosen.contains { !["caches", "memory"].contains($0.id) } ? probes([.load] + (chosen.contains { $0.id == "ark" } ? [.helper] : [])) : []
         Task {
             var bad: [String] = [], said = ""
             for i in chosen {
@@ -795,6 +821,7 @@ final class Monitor {
             }
             defrosting = false
             let done = chosen.count - bad.count
+            if done > 0 { followUp("Defrost", before) }
             let text = chosen.count == 1 && bad.isEmpty ? said : bad.isEmpty ? "Done: \(chosen.map(\.title).joined(separator: ", "))." : "\(done) of \(chosen.count) done. " + bad.joined(separator: " ")
             toast = Toast(ok: bad.isEmpty, message: text)
             if viewers == 0 { notifyResult?("Defrosted", text) }

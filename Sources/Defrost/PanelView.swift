@@ -17,6 +17,8 @@ struct PanelView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(spacing: 8) { DefrostButton(wide: true); AutoDefrostRow() }.padding(.top, 4)
+                    LoginCard()
+                    FollowUpCard()
                     if !monitor.issues.isEmpty { VStack(spacing: 8) { ForEach(monitor.issues) { IssueCard(issue: $0) } } }
                     if !monitor.held.isEmpty { Card { HeldList() } }
                     weighing

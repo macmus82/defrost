@@ -187,6 +187,52 @@ struct HeldList: View {
     }
 }
 
+/// Asks once whether Defrost should come back after a restart.
+struct LoginCard: View {
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        if monitor.asksAboutLogin {
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Open Defrost when you log in?").fontWeight(.semibold)
+                    Text("Otherwise nothing is watched after a restart, until you open it yourself.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Open at login") { monitor.request(.openAtLogin) }.buttonStyle(.borderedProminent)
+                        Button("No thanks") { monitor.settings.loginDeclined = true }
+                    }.controlSize(.small)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// Says whether the last fix changed anything.
+struct FollowUpCard: View {
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        if let f = monitor.lastFix, Date().timeIntervalSince(f.date) < 1800 {
+            Card {
+                HStack(alignment: .top, spacing: 10) {
+                    Group {
+                        switch f.verdict {
+                        case nil: ProgressView().controlSize(.small)
+                        case .better: Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.good)
+                        case .same: Image(systemName: "equal.circle").foregroundStyle(.secondary)
+                        case .worse: Image(systemName: "arrow.up.circle.fill").foregroundStyle(Color.warn)
+                        }
+                    }.frame(width: 18).padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(f.headline).fontWeight(.semibold)
+                        Text("\(f.fix): \(f.text)").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    if f.verdict != nil { Button { monitor.lastFix = nil } label: { Image(systemName: "xmark").imageScale(.small) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss") }
+                }
+            }
+        }
+    }
+}
+
 extension View {
     /// Dims what's behind an open question, so the question is what you see.
     func waitsForAnswer(_ waiting: Bool) -> some View { opacity(waiting ? 0.35 : 1).disabled(waiting) }

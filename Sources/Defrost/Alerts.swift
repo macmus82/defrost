@@ -12,24 +12,26 @@ final class Alerts {
     private var window: NSPanel?
     private var showing: Severity = .ok
     private var closing: Task<Void, Never>?
-    private var last: [String: (Date, Severity)] = [:]
 
     init(monitor: Monitor, screen: @escaping () -> NSScreen?, openPanel: @escaping () -> Void) {
         self.monitor = monitor; self.screen = screen; self.openPanel = openPanel
     }
 
+    /// EpisodeTracker has already decided that this one is worth it.
     func post(_ i: Issue) {
         // Nothing to announce when Defrost is already open in front of you.
         guard monitor.settings.notify, i.severity >= .warning, monitor.viewers == 0 else { return }
-        // At most one every 15 minutes for the same problem, unless it got worse.
-        if let (at, sev) = last[i.id], Date().timeIntervalSince(at) < 900, i.severity <= sev { return }
         // A lesser problem doesn't push away a more serious one. It's still in the panel and the timeline.
         guard window == nil || i.severity >= showing else { return }
-        last[i.id] = (Date(), i.severity)
         show(i.severity, i.title, i.detail, fix: i.fixes.first, seconds: i.severity == .critical ? 25 : 12)
     }
 
     func post(result title: String, _ message: String) { show(.ok, title, message, fix: nil, seconds: 6) }
+
+    func post(gap: String, offerLogin: Bool) {
+        guard monitor.settings.notify, monitor.viewers == 0 else { return }
+        show(.tip, "I wasn't watching for a while", gap, fix: offerLogin ? .openAtLogin : nil, seconds: 25)
+    }
 
     private func show(_ severity: Severity, _ title: String, _ detail: String, fix: Fix?, seconds: Double) {
         close()
@@ -85,8 +87,8 @@ struct BannerView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
                 Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if severity >= .warning {
-                    Button(fix.map { $0.info.opensPage ? $0.info.title : $0.info.title + "…" } ?? "Open Defrost", action: act).controlSize(.small).padding(.top, 5)
+                if severity >= .warning || fix != nil {
+                    Button(fix.map { $0.info.opensPage || $0 == .openAtLogin ? $0.info.title : $0.info.title + "…" } ?? "Open Defrost", action: act).controlSize(.small).padding(.top, 5)
                 }
             }
             Spacer(minLength: 0)
