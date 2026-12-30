@@ -77,8 +77,13 @@ extension Monitor {
             }
         }
         let launched = Dictionary(NSWorkspace.shared.runningApplications.compactMap { a in a.bundleURL.map { ($0.path, a.launchDate) } }, uniquingKeysWith: { a, _ in a })
-        let idle = mine.filter { $0.kind == .app && !$0.front && !told.contains($0.id) }.map { ($0, usageLog.idleDays($0.id, launched: launched[$0.id] ?? nil, now: now)) }
-            .filter { $0.1 >= UsageLog.idleDays && ($0.0.memMB >= 500 || $0.0.allCPU >= 5) }.sorted { $0.0.memMB > $1.0.memMB }
+        var idle: [(app: AppUsage, days: Double)] = []
+        for a in mine where a.kind == .app && !a.front && !told.contains(a.id) && (a.memMB >= 500 || a.allCPU >= 5) {
+            let started: Date? = launched[a.id] ?? nil
+            let days = usageLog.idleDays(a.id, launched: started, now: now)
+            if days >= UsageLog.idleDays { idle.append((app: a, days: days)) }
+        }
+        idle.sort { $0.app.memMB > $1.app.memMB }
         for (a, days) in idle.prefix(5) { add(.forgotten, a.id, "\(a.name) hasn't been used for \(Int(days)) days", "It's still open and holds \(CulpritEngine.gb(a.memMB))\(a.allCPU >= 5 ? ", using \(Int(a.allCPU))% CPU" : "").", [.quitApp(key: a.id, name: a.name)]) }
         for l in leftovers { add(.leftover, l.id, "\(l.name) left something running", (l.deleted ? "Its files are gone from the disk, but" : "The app is closed, but") + " \(l.pids.count == 1 ? "a helper still runs" : "\(l.pids.count) helpers still run") and hold\(l.pids.count == 1 ? "s" : "") \(CulpritEngine.gb(l.memMB)).", [.stopLeftover(key: l.id, name: l.name)]) }
         for (id, w) in usageLog.oldWindows(now: now).sorted(by: { ($0.value.count, $1.key) > ($1.value.count, $0.key) }) where w.count >= 2 || windows.total >= 500 {
