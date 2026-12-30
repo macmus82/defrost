@@ -41,6 +41,13 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Name the likely cause of a stalled screen**, with the evidence: an app that stopped answering, one that crowds out the rest, or one that was busy in most of the last stalls but rarely otherwise. When nothing points to one app, it says that instead of guessing.
 - **Deal with repeat offenders for good:** an app that was the problem three times in a week, on more than one day, gets one question: keep it slow in the background from now on, turn off its background job, or leave it alone.
 - **Interrupt you only when it matters:** a problem that comes and goes counts as one, and a warning shows up when it lasts. Serious ones show up right away.
+- **Suggest ways to speed up**, on a page of their own. Nothing closes, quits or gets switched off until you say so:
+  - **Memory:** apps that keep growing, with a restart that gives it back.
+  - **More than usual:** apps that take far more than *they* normally do. Defrost learns what's normal for each one from the past week.
+  - **Forgotten apps and windows:** what you haven't used for 3 days but is still open.
+  - **Leftovers:** helpers that keep running after their app was closed or deleted.
+  - **Startup:** what starts with your Mac and what it has cost since then.
+- **Act before an overload:** when a lot starts at once, it can slow heavy background jobs a minute or more before the usual warning. That's part of automatic defrost.
 - **Sum up your week:** screen stalls, time overloaded, audio trouble and stage switches next to the week before, and which apps worked the hardest. A short note comes once a week, and you can turn it off.
 - **Search what happened:** the timeline keeps up to 90 days of problems, fixes and changes.
 - **Open at login**, if you say yes. When it wasn't running for a while, it tells you from when to when.
@@ -51,9 +58,11 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Turn background jobs off and on.**
 - **Clear caches** of the apps and tools you tick: web caches inside apps, compiled graphics code, and downloads of uv, npm, Homebrew, Go, Xcode and others.
 - **Free up memory:** clear the copies of files macOS keeps there. macOS asks for your password.
-- **Defrost automatically**, off by default: slows heavy background jobs while the Mac is overloaded or hot, and restarts a stuck audio helper. You can set quiet hours in which it does nothing. Two extras are off until you add them:
+- **Defrost automatically**, off by default: slows heavy background jobs when the Mac is overloaded, hot or about to be, and restarts a stuck audio helper. You can set quiet hours in which it does nothing. Two extras are off until you add them:
   - **Caches:** cleared at most once a day, when the Mac is calm and enough can go (10 GB unless you change it), or when the disk is nearly full.
   - **Memory:** when it's tight, background helpers that hold a lot of it are asked to quit and opened again. Apps with a Dock icon are left alone.
+
+![Speed up page: suggestions with a button each, what Defrost looks for, and what starts with your Mac](docs/page-speed-sample.png)
 
 ![Your week page: this week next to the week before, and the apps that worked the hardest](docs/page-week-sample.png)
 
@@ -67,6 +76,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - Clear a cache that is in use. That's checked again right before. It clears caches by itself only if you switched that on, and never ones it doesn't recognize or ones you set to “Only clear by hand”.
 - Touch logins, cookies, website data or macOS's own caches. Folders it doesn't recognize, downloaded AI models and test browsers never start ticked.
 - Ask for your password by itself. Only restarting macOS audio and clearing file copies from memory need it, and macOS shows the password window.
+
+Closing unused windows is the only thing that needs a permission: **Accessibility**, in System Settings. Defrost asks when you first use it, and uses it only to list an app's windows and press their close button. If you build Defrost again, macOS may want you to allow it once more.
 
 These rules live in [`Policy.swift`](Sources/DefrostCore/Policy.swift) and are covered by tests.
 
@@ -94,11 +105,13 @@ There is no download, because the app isn't signed with an Apple developer certi
 - **The thresholds come from one 16-core Mac.** The overload limits scale with your number of cores. The others are in [`Rules.swift`](Sources/DefrostCore/Rules.swift) and [`Apps.swift`](Sources/DefrostCore/Apps.swift).
 - **Clearing a cache can free less than it says.** Some tools share files between their cache and your projects, and those stay on the disk as long as a project uses them.
 - **Caches of macOS and of sandboxed apps aren't counted.** Sandboxed apps include most from the App Store. Looking into those folders makes macOS ask for permission, and Defrost doesn't need it.
+- **Which apps open at login can only be changed in System Settings.** Defrost can switch off background jobs, but not those.
+- **Unused means not in front.** An app that works for you in the background, such as a music player, can be suggested too. Hide it with the ×.
 - **A few readings use undocumented macOS features**, such as the "not responding" check. A macOS update can break them.
 
 ## Privacy
 
-Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, sizes of caches, and what it did. It never records window titles or contents. **Look through those files before you share them**, because app names and paths can say a lot about you.
+Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, sizes of caches, when each app and window was last in front, and what it did. Windows are noted by number only. It never records window titles or contents. **Look through those files before you share them**, because app names and paths can say a lot about you.
 
 ## Works with FreezeWatch
 

@@ -236,6 +236,9 @@ struct WindowState: Sendable {
     var answerMs = 0.0
     var owners: [(name: String, count: Int)] = []
     var byPid: [Int32: Int] = [:]
+    /// The frontmost real window of each app, and the ids of all windows.
+    var front: [Int32: UInt32] = [:]
+    var ids: Set<UInt32> = []
 
     /// Asks WindowServer for its window list and times the answer, at normal priority.
     static func probe() async -> WindowState {
@@ -248,7 +251,14 @@ struct WindowState: Sendable {
             var by: [String: Int] = [:]
             for w in list {
                 by[w[kCGWindowOwnerName as String] as? String ?? "Unknown", default: 0] += 1
-                if let pid = w[kCGWindowOwnerPID as String] as? Int32 { s.byPid[pid, default: 0] += 1 }
+                if let pid = w[kCGWindowOwnerPID as String] as? Int32 { s.byPid[pid, default: 0] += 1
+                    if let id = w[kCGWindowNumber as String] as? UInt32 {
+                        s.ids.insert(id)
+                        // The list goes from front to back. Menus, panels and shadows are on other layers or tiny.
+                        if s.front[pid] == nil, (w[kCGWindowIsOnscreen as String] as? Bool) == true, (w[kCGWindowLayer as String] as? Int) == 0,
+                           let b = w[kCGWindowBounds as String] as? [String: Double], b["Width"] ?? 0 >= 200, b["Height"] ?? 0 >= 150 { s.front[pid] = id }
+                    }
+                }
                 if (w[kCGWindowIsOnscreen as String] as? Bool) == true { s.onScreen += 1 }
             }
             s.owners = by.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { ($0.key, $0.value) }

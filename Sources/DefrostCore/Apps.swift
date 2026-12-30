@@ -161,6 +161,14 @@ public struct CulpritEngine: Sendable {
         return out
     }
 
+    /// Average CPU over the last ten full minutes, or nil when it was in front for most of that time or hasn't been watched that long.
+    public func backgroundCPU(_ id: String, at now: Date) -> Double? {
+        guard let t = tracks[id] else { return nil }
+        let p = t.filter { now.timeIntervalSince($0.at) <= 660 }, n = p.map(\.n).reduce(0, +)
+        guard let first = p.first, now.timeIntervalSince(first.at) >= 540, n > 0, p.map(\.front).reduce(0, +) / n < 0.5 else { return nil }
+        return p.map { $0.cpu + $0.hidden }.reduce(0, +) / n
+    }
+
     private mutating func note(_ a: AppUsage, _ now: Date) {
         var t = tracks[a.id] ?? []
         if t.isEmpty || now.timeIntervalSince(t[t.count - 1].at) >= Self.minute { t.append(Point(at: now)); if t.count > Self.keep { t.removeFirst(t.count - Self.keep) } }

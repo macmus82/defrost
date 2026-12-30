@@ -193,6 +193,7 @@ enum SelfTest {
         let w = await WindowState.probe()
         check("window list", w.total > 0, "\(w.total) windows in \(Int(w.answerMs)) ms")
         check("displays", !Displays.read().isEmpty, Displays.read().map { "\($0.name) \(String(format: "%.1f", $0.megapixels)) MP\($0.canLower ? ", can go 1x" : "")" }.joined(separator: "; "))
+        await speed(check, skip)
         let smooth = SmoothnessTest(); smooth.start(seconds: 3)
         while smooth.running { try? await Task.sleep(for: .milliseconds(200)) }
         check("smoothness test hears every display", smooth.results.count == NSScreen.screens.count && smooth.results.allSatisfy { $0.expected > 60 },
@@ -221,6 +222,51 @@ enum SelfTest {
         try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(own).plist")
         print(good ? "All checks passed." : "Some checks failed.")
         return good
+    }
+
+    /// Leftovers, unused windows and startup costs, tried on a throwaway app and Defrost's own windows.
+    private static func speed(_ check: (String, Bool, String) -> Void, _ skip: (String, String) -> Void) async {
+        let fm = FileManager.default, m = Monitor(store: Store(writes: false)), sampler = SystemSampler()
+        // An app of which only a helper is running: a copy of this program that just waits.
+        let base = fm.temporaryDirectory.path + "/defrost-left-\(getpid())", bundle = base + "/Selftest Left.app", helper = bundle + "/Contents/Helpers/helper"
+        try? fm.createDirectory(atPath: bundle + "/Contents/Helpers", withIntermediateDirectories: true)
+        try? fm.copyItem(atPath: Bundle.main.executablePath!, toPath: helper)
+        defer { try? fm.removeItem(atPath: base) }
+        // Started by a shell that ends right away, so that nothing owns it any more.
+        _ = await Shell.run("/bin/sh", ["-c", "'\(helper)' --idle >/dev/null 2>&1 &"])
+        try? await Task.sleep(for: .milliseconds(700))
+        if let t = await sampler.sample()?.table {
+            func look(_ old: Bool, _ exists: Bool = true) -> Leftover? { Leftover.find(t, managed: [], myUID: getuid(), myPID: getpid(), old: { _ in old }, exists: { exists || !$0.contains("Selftest Left") && fm.fileExists(atPath: $0) }).first { $0.name == "Selftest Left" } }
+            let l = look(true)
+            check("finds a helper left behind by its app", l?.pids.count == 1 && l?.deleted == false && look(false) == nil && look(true, false)?.deleted == true, "")
+            if let l {
+                m.loadSample(table: t, leftovers: [l])
+                m.stopLeftover(l.id, l.name); m.pending?.run(); m.pending = nil
+                for _ in 0..<40 where m.toast == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                check("stops it after asking", m.toast?.ok == true && executablePath(l.pids[0]) != helper, m.toast?.message ?? "")
+            }
+            let list = await Shell.run("/bin/launchctl", ["list"]), managed = Set(Launchctl.parseList(list.out).values.compactMap(\.pid))
+            let real = Leftover.find(t, managed: managed, myUID: getuid(), myPID: getpid(), old: { (ProcessAge.of($0) ?? 0) >= 600 }, exists: { fm.fileExists(atPath: $0) })
+            check("looks for real leftovers", true, real.isEmpty ? "none" : real.map { "\($0.name) \($0.pids.count)x\($0.deleted ? ", deleted" : "")" }.joined(separator: "; "))
+        }
+        check("knows how long a process has been running", (ProcessAge.of(getpid()) ?? -1) >= 0 && (ProcessAge.of(1) ?? 0) > 60 || ProcessAge.of(getppid()) ?? 0 > 0, "")
+
+        // Two windows of its own: one unused for four days, one used just now.
+        let two = (0..<2).map { _ in let w = NSWindow(contentRect: NSRect(x: -9000, y: -9000, width: 300, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false); w.isReleasedWhenClosed = false; w.orderBack(nil); return w }
+        try? await Task.sleep(for: .milliseconds(400))
+        let ids = two.map { UInt32($0.windowNumber) }, me = Bundle.main.bundlePath
+        m.usageLog = UsageLog(since: Date().addingTimeInterval(-5 * 86400))
+        m.usageLog.windows = [ids[0]: .init(app: me, last: Date().addingTimeInterval(-4 * 86400)), ids[1]: .init(app: me, last: Date())]
+        let old = m.usageLog.oldWindows(now: Date())[me] ?? []
+        let closed = await m.closeWindows(old, [getpid()])
+        check("closes only the unused window", old == [ids[0]] && closed == 1 && !two[0].isVisible && two[1].isVisible, "\(closed) closed")
+        two.forEach { $0.close() }
+        let state = await WindowState.probe()
+        check("sees which window is in front", !state.front.isEmpty && state.ids.count > 50, "\(state.front.count) apps with a window in view, \(state.ids.count) windows in all")
+
+        let t0 = Date(); await m.refreshHabits()
+        if m.habits.usual.isEmpty { skip("learns what's normal for each app", "\(m.habits.days) days recorded so far") }
+        else { check("learns what's normal for each app", true, "\(m.habits.usual.count) apps from \(m.habits.days) days in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, \(m.habits.climbs.count) growing") }
     }
 
     /// Clears caches in a folder of its own. The real ones are only measured.
@@ -343,7 +389,7 @@ enum Snapshots {
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 400, height: 0), folder.appending(path: "panel-live.png"), dark: true)
         for p in Page.allCases {
             live.page = p
-            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: p == .caches ? 3600 : [.overview, .stage, .apps, .checkup].contains(p) ? 1100 : 760),
+            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: p == .caches ? 3600 : [.overview, .stage, .apps, .checkup, .speed].contains(p) ? 1700 : 760),
                        folder.appending(path: "page-\(p.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")).png"), dark: true)
         }
         let busiest = Set(live.weighing.prefix(2).map(\.id))
@@ -369,6 +415,7 @@ enum Snapshots {
         let two = twoWeeks()
         await save(PageView(page: .week).environment(\.sampleHistory, two).background(Color(nsColor: .windowBackgroundColor)).environment(stallDay()), CGSize(width: 820, height: 760), folder.appending(path: "page-week-sample.png"), dark: true)
         await save(ScrollView { TimelinePage(search: "stalled wind").padding(20) }.background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: 700), folder.appending(path: "page-timeline-search.png"), dark: true)
+        await save(PageView(page: .speed).background(Color(nsColor: .windowBackgroundColor)).environment(speedDay()), CGSize(width: 820, height: 1130), folder.appending(path: "page-speed-sample.png"), dark: true)
         let summary = WeekSummary(two, switches: [], cores: 16, at: Date())
         await save(BannerView(severity: .ok, title: "Your week: \(summary.headline.lowercased())", detail: summary.line, fix: .showWeek, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample-week.png"), dark: true)
         let stalling = stallDay()
@@ -415,6 +462,22 @@ enum Snapshots {
             let part = Double(i) / 56
             return CacheSample(date: now.addingTimeInterval(Double(i - 56) * 6 * 3600), mb: total * (0.62 + 0.38 * part), items: ["Web Browser": 2150 * (0.4 + 0.6 * part), "uv (Python packages)": 9800 * (0.7 + 0.3 * part)])
         })
+        return m
+    }
+
+    /// Invented apps, one for each kind of suggestion.
+    private static func speedDay() -> Monitor {
+        let m = Monitor(store: Store(writes: false))
+        m.settings = Settings(); m.settings.autoDefrost = true; m.learned = Date(); m.usageLog = UsageLog(since: Date().addingTimeInterval(-9 * 86400))
+        func tip(_ k: SpeedKind, _ t: String, _ d: String, _ f: [Fix]) -> Issue { Issue(id: "\(k.rawValue):\(t)", severity: .tip, title: t, detail: d, fixes: f, since: Date()) }
+        m.suggestions = [
+            tip(.memory, "Web Browser keeps growing", "Its memory went from 2.1 GB to 7.4 GB in about 9 hours. A restart gives that back.", [.restartApp(key: "b", name: "Web Browser"), .showApps]),
+            tip(.unusual, "Notes Sync takes more than usual", "Using 140% CPU for 10 minutes. It normally stays under 15%.", [.restartApp(key: "n", name: "Notes Sync"), .slowApp(key: "n", name: "Notes Sync")]),
+            tip(.forgotten, "Photo Studio hasn't been used for 6 days", "It's still open and holds 3.2 GB.", [.quitApp(key: "p", name: "Photo Studio")]),
+            tip(.leftover, "Video Chat left something running", "The app is closed, but 2 helpers still run and hold 340 MB.", [.stopLeftover(key: "v", name: "Video Chat")]),
+            tip(.windows, "11 Terminal windows not used for 3 days", "Every open window is something more to keep in memory and draw.", [.closeWindows(key: "t", name: "Terminal")]),
+        ]
+        m.startup = [StartupItem(id: "1", name: "Cleaner: HealthMonitor", cpu: 8.4, memMB: 260, job: "a"), StartupItem(id: "2", name: "Team Chat", cpu: 2.1, memMB: 1300, job: nil), StartupItem(id: "3", name: "Printer Helper", cpu: 0.02, memMB: 38, job: "c")]
         return m
     }
 

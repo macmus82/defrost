@@ -118,6 +118,17 @@ final class Store: @unchecked Sendable {
     func loadSwitches() -> [StageSwitch] { load([StageSwitch].self, "switches.json") ?? [] }
     func saveSwitches(_ s: [StageSwitch]) { save(s, "switches.json") }
 
+    func loadUsage() -> UsageLog? { load(UsageLog.self, "use.json") }
+    func saveUsage(_ u: UsageLog) { save(u, "use.json") }
+
+    /// Defrost's own app minutes, a day at a time so that memory stays low.
+    func ownAppMinutes(days: Int) async -> [AppMinute] {
+        await Task.detached(priority: .utility) {
+            let since = Date().addingTimeInterval(-Double(days) * 86400)
+            return (0...days).flatMap { n in autoreleasepool { self.lines(AppMinute.self, Self.folder.appending(path: "apps-\(Self.day.string(from: since.addingTimeInterval(Double(n) * 86400))).jsonl")).filter { $0.date >= since } } }
+        }.value
+    }
+
     func append<T: Encodable>(_ v: T, to file: String) {
         guard writes, var d = try? JSONEncoder().encode(v) else { return }
         d.append(10)

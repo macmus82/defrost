@@ -34,6 +34,10 @@ extension Fix {
         case .slowApp(_, let name): FixInfo(title: "Slow down \(name)", symbol: "tortoise")
         case .showApps: FixInfo(title: "See apps", symbol: "square.grid.2x2", opensPage: true)
         case .showWeek: FixInfo(title: "See your week", symbol: "calendar", opensPage: true)
+        case .showSpeed: FixInfo(title: "See all", symbol: "hare", opensPage: true)
+        case .quitApp(_, let name): FixInfo(title: "Quit \(name)", symbol: "xmark.circle", warning: "")
+        case .stopLeftover: FixInfo(title: "Stop it", symbol: "stop.circle", warning: "")
+        case .closeWindows: FixInfo(title: "Close them", symbol: "macwindow.badge.minus", warning: "")
         case .showCaches: FixInfo(title: "See caches", symbol: "archivebox", opensPage: true)
         case .showStorage: FixInfo(title: "Open Storage settings", symbol: "internaldrive", opensPage: true)
         case .setRate48(_, let name): FixInfo(title: "Set \(name) to 48 kHz", symbol: "waveform.path", warning: "Anything using \(name) may click or pause for a moment.")
@@ -179,6 +183,8 @@ enum Actions {
         var pid: Int32?
         var lastExit: Int?
         var program: String?
+        /// Starts when you log in, or is always kept running.
+        var atLogin = false
         /// Starts again right after it ends, and the last time it ended with an error.
         var failing: Bool { !running && (lastExit ?? 0) > 0 }
     }
@@ -196,12 +202,12 @@ enum Actions {
                 let program = p["Program"] as? String ?? (p["ProgramArguments"] as? [String])?.first { !["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/env", "-c", "-l", "-lc"].contains($0) }
                 let e = list[label]
                 out[label] = JobState(id: label, name: known[label]?.name ?? name(label, program), about: known[label]?.about ?? about(p), on: system ? true : e != nil, running: e?.pid != nil,
-                                      system: system, file: path, pid: e?.pid, lastExit: e?.exit, program: program)
+                                      system: system, file: path, pid: e?.pid, lastExit: e?.exit, program: program, atLogin: (p["RunAtLoad"] as? Bool) == true || (p["KeepAlive"] as? Bool) == true || p["KeepAlive"] is [String: Any])
             }
         }
         // Login helpers that apps register themselves have no file in those folders.
         for (label, e) in list where out[label] == nil && !isApple(label) && !label.hasPrefix("application.") {
-            out[label] = JobState(id: label, name: known[label]?.name ?? name(label, e.pid.flatMap(executablePath)), about: known[label]?.about ?? "Registered by its app.", on: true, running: e.pid != nil, system: false, file: nil, pid: e.pid, lastExit: e.exit, program: e.pid.flatMap(executablePath))
+            out[label] = JobState(id: label, name: known[label]?.name ?? name(label, e.pid.flatMap(executablePath)), about: known[label]?.about ?? "Registered by its app.", on: true, running: e.pid != nil, system: false, file: nil, pid: e.pid, lastExit: e.exit, program: e.pid.flatMap(executablePath), atLogin: true)
         }
         for label in off where out[label] == nil && known[label] != nil { out[label] = JobState(id: label, name: known[label]!.name, about: known[label]!.about, on: false, running: false, system: false) }
         return out.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

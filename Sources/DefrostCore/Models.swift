@@ -134,7 +134,9 @@ public enum Fix: Hashable, Codable, Sendable {
     case turnOffJob(label: String, name: String)
     case restartApp(key: String, name: String), slowApp(key: String, name: String)
     case setRate48(uid: String, name: String)
-    case showApps, showProcesses, showAudio, showStage, showDisplays, showStorage, showCaches, showWeek
+    case showApps, showProcesses, showAudio, showStage, showDisplays, showStorage, showCaches, showWeek, showSpeed
+    /// Asks an app to quit; asks a leftover helper to stop; closes windows you haven't used for days.
+    case quitApp(key: String, name: String), stopLeftover(key: String, name: String), closeWindows(key: String, name: String)
 }
 
 public struct Issue: Identifiable, Hashable, Sendable {

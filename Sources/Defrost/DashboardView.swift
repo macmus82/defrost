@@ -28,6 +28,7 @@ struct PageView: View {
             Group {
                 switch page {
                 case .overview: OverviewPage()
+                case .speed: SpeedPage()
                 case .week: WeekPage()
                 case .apps: AppsPage()
                 case .checkup: CheckupPage()
@@ -90,7 +91,7 @@ private struct OverviewPage: View {
                 MetricChart(title: "Drawing (WindowServer CPU)", unit: "%", points: series(\.windowServer), limit: 100, domain: domain, gap: range.gap)
                 MetricChart(title: "Audio (coreaudiod CPU)", unit: "%", points: series(\.coreaudiod), limit: 80, domain: domain, gap: range.gap)
             }
-            if !monitor.tips.isEmpty { SectionTitle("Ways to lighten the load"); ForEach(monitor.tips) { IssueCard(issue: $0) } }
+            SpeedTips(limit: 3)
         }
         .task(id: range) {
             while !Task.isCancelled {
@@ -557,7 +558,7 @@ private struct SettingsPage: View {
             Section {
                 Toggle(isOn: $monitor.settings.autoDefrost) { Text("Defrost automatically"); Text(monitor.autoStatus) }
                 Group {
-                    Toggle("Slow heavy background jobs while the Mac is overloaded or hot", isOn: $monitor.settings.autoCalm)
+                    Toggle("Slow heavy background jobs when the Mac is overloaded, hot or about to be", isOn: $monitor.settings.autoCalm)
                     Toggle("Restart the audio helper when it's stuck for 5 minutes", isOn: $monitor.settings.autoRestartArk)
                 }.disabled(!monitor.settings.autoDefrost)
                 Toggle("Do nothing automatically during quiet hours", isOn: $monitor.settings.quiet.on)

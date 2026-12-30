@@ -3,12 +3,13 @@ import DefrostCore
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview = "Overview", week = "Your week", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
+    case overview = "Overview", speed = "Speed up", week = "Your week", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
     case audio = "Audio", stage = "Stage Manager", displays = "Displays", timeline = "Timeline", settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .overview: "gauge.with.dots.needle.33percent"
+        case .speed: "hare"
         case .week: "calendar"
         case .apps: "square.grid.2x2"
         case .checkup: "stethoscope"
@@ -85,6 +86,15 @@ final class Monitor {
     private(set) var issues: [Issue] = []
     private(set) var tips: [Issue] = []
     private(set) var windows = WindowState()
+    // Ways to speed up; see SpeedUp.swift
+    var suggestions: [Issue] = []
+    var leftovers: [Leftover] = []
+    var startup: [StartupItem] = []
+    var habits = Habits()
+    var learned: Date?
+    @ObservationIgnored var usageLog: UsageLog
+    @ObservationIgnored var usageSaved = Date()
+    @ObservationIgnored private(set) var demand = DemandTracker()
     private(set) var audio = AudioState()
     private(set) var displays: [DisplayInfo] = []
     private(set) var switches: [StageSwitch] = []
@@ -129,7 +139,7 @@ final class Monitor {
     @ObservationIgnored private var episodes = EpisodeTracker()
     /// Helpers you set back to normal by hand while the rest of their app stays slow.
     @ObservationIgnored private var spared: Set<Int32> = []
-    @ObservationIgnored private var culprits = CulpritEngine()
+    @ObservationIgnored private(set) var culprits = CulpritEngine()
     @ObservationIgnored private(set) var table: [Int32: ProcInfo] = [:]
     @ObservationIgnored private var appMinute: [String: AppMinute.Row] = [:]
     @ObservationIgnored private var appLooks = 0.0
@@ -160,6 +170,7 @@ final class Monitor {
         events = store.loadEvents()
         switches = store.loadSwitches()
         cacheSamples = store.loadCacheSamples()
+        usageLog = UsageLog.resume(store.loadUsage(), now: Date())
         held = store.loadHeld().filter { executablePath($0.pid) == $0.path }
     }
 
@@ -208,6 +219,8 @@ final class Monitor {
                 while !Task.isCancelled {
                     guard let self else { return }
                     await self.refreshJobs()
+                    await self.refreshLeftovers()
+                    if self.apps.isEmpty { try? await Task.sleep(for: .seconds(20)); continue }   // the first look isn't in yet
                     try? await Task.sleep(for: .seconds(300))
                 }
             },
@@ -223,6 +236,10 @@ final class Monitor {
                 try? await Task.sleep(for: .seconds(40))
                 guard let self else { return }
                 self.freezes = await self.store.freezeHistory()
+                while !Task.isCancelled {
+                    await self.refreshHabits(); self.refreshSpeed()
+                    try? await Task.sleep(for: .seconds(3 * 3600))
+                }
             },
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(90))
@@ -246,6 +263,7 @@ final class Monitor {
         for h in held where autoSlowed.contains(h.pid) && executablePath(h.pid) == h.path { _ = Actions.setSlow(h.pid, false) }
         held = held.compactMap { h in var h = h; h.paused = false; return h.slowed && !autoSlowed.contains(h.pid) && !ruleSlowed.contains(h.pid) ? h : nil }
         store.saveHeld(held)
+        saveUse()
         store.flush()
     }
 
@@ -272,6 +290,8 @@ final class Monitor {
         measureOwnCost()
         guard s.primed else { return }   // the first sample has no CPU numbers yet
         live.append(r)
+        demand.take(load: r.load1, at: r.date, cores: r.cores)
+        noteUse()
         if live.count > 1200 { live.removeFirst(live.count - 1200) }
         noteAudioRestart(s.procs)
         let all = s.apps.map { a in var a = a; if let b = a.bundlePath { a.name = AppNames.pretty(b) ?? a.name }; return a }
@@ -329,7 +349,7 @@ final class Monitor {
         for i in step.began { log(.problem, i.title, i.detail, app: i.app) }
         if step.began.contains(where: { $0.app != nil }) { refreshRepeaters() }
         for i in step.announce { notify?(i) }
-        if !autoSlowed.isEmpty, !new.contains(where: { Self.overloads.contains($0.id) }) { restoreAutoSlowed() }
+        if !autoSlowed.isEmpty, !demand.ahead, !new.contains(where: { Self.overloads.contains($0.id) }) { restoreAutoSlowed() }
         if issues != new { issues = new }
     }
 
@@ -356,7 +376,7 @@ final class Monitor {
         tips = t
     }
 
-    func hideTip(_ id: String) { settings.hiddenTips.insert(id); refreshTips() }
+    func hideTip(_ id: String) { settings.hiddenTips.insert(id); suggestions.removeAll { $0.id == id }; refreshTips() }
 
     // MARK: History
 
@@ -380,6 +400,7 @@ final class Monitor {
         freezes.add(at: r.date, stalled: fencesPerMinute >= engine.limits.fencesPerMinute, rows: top)
         minute = []; appMinute = [:]; appLooks = 0
         refreshRepeaters()
+        refreshSpeed()
         offerWeek()
     }
 
@@ -471,13 +492,15 @@ final class Monitor {
             log(.note, Self.autoTitle, "Restarting the audio helper because it was stuck.")
             perform(.restartArk)
         }
-        if settings.autoCalm, due("calm"), issues.contains(where: { Self.overloads.contains($0.id) }) {
+        // Acting early has a clock of its own, so that it never uses up the turn a real overload needs.
+        let over = issues.contains(where: { Self.overloads.contains($0.id) }), turn = over ? "calm" : "early"
+        if settings.autoCalm, due(turn), over || demand.ahead {
             let c = calmCandidates()
             if !c.isEmpty {
-                lastAuto["calm"] = r.date
+                lastAuto[turn] = r.date
                 let before = probes([.load]), slowed = slowDown(c)
                 autoSlowed.formUnion(slowed)
-                if !slowed.isEmpty { log(.note, Self.autoTitle, "Slowed heavy jobs until the overload is over."); followUp("Slowed heavy jobs", before) }
+                if !slowed.isEmpty { log(.note, Self.autoTitle, over ? "Slowed heavy jobs until the overload is over." : "Slowed heavy jobs because the load was heading for \(Int(demand.demand)) on \(r.cores) cores."); followUp("Slowed heavy jobs", before) }
             }
         }
         if settings.clearMemory, due("memory"), issues.contains(where: { $0.id == "memory" }) {
@@ -533,6 +556,10 @@ final class Monitor {
         case .showProcesses: openDashboard?(.processes)
         case .showCaches: openDashboard?(.caches)
         case .showWeek: openDashboard?(.week)
+        case .showSpeed: openDashboard?(.speed)
+        case .quitApp(let key, _): if let a = app(key) { quit(a, force: false) }
+        case .stopLeftover(let key, let name): stopLeftover(key, name)
+        case .closeWindows(let key, let name): closeOldWindows(key, name)
         case .showStorage: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
         case .showAudio: openDashboard?(.audio)
         case .showStage: openDashboard?(.stage)
@@ -594,7 +621,7 @@ final class Monitor {
                 let got = await AudioProbe.setRate(uid: uid, to: 48_000)
                 r = got == 48_000 ? ActionResult(ok: true, message: "\(name) now runs at 48 kHz.")
                     : ActionResult(ok: false, message: "\(name) didn't accept 48 kHz. Change it in Loopback instead.")
-            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches, .showWeek: r = ActionResult(ok: true, message: "")
+            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches, .showWeek, .showSpeed, .quitApp, .stopLeftover, .closeWindows: r = ActionResult(ok: true, message: "")
             }
             busy.remove(fix)
             finish(fix.info.title, r)
@@ -602,7 +629,7 @@ final class Monitor {
             if r.ok, case .turnOffJob(let label, _) = fix, let a = apps.first(where: { $0.jobs.contains(label) }) { settings.settled[a.id] = Date() }
             switch fix {
             case .setRate48, .restartCoreAudio, .restartAllAudio: await refreshAudio()
-            case .turnOffJob: await refreshJobs()
+            case .turnOffJob: await refreshJobs(); await refreshLeftovers(); refreshSpeed()
             default: break
             }
         }
@@ -1044,6 +1071,7 @@ final class Monitor {
 
     // MARK: Fixed states for screenshots
 
+    func loadSample(table: [Int32: ProcInfo], leftovers: [Leftover]) { self.table = table; self.leftovers = leftovers }
     func loadSample(screenshots: ScreenshotState) { self.screenshots = screenshots }
     func loadSample(caches: [CacheItem], samples: [CacheSample]) {
         self.caches = caches; cacheSamples = samples; cachesAt = Date(); cachePicks = Set(caches.filter { $0.routine && $0.mb >= 10 }.map(\.id))

@@ -25,7 +25,7 @@ struct PanelView: View {
                     weighing
                     vitals
                     quickFixes
-                    if monitor.issues.isEmpty, !monitor.tips.isEmpty { VStack(alignment: .leading, spacing: 8) { SectionTitle("Ways to lighten the load"); ForEach(monitor.tips) { IssueCard(issue: $0) } } }
+                    if monitor.issues.isEmpty { SpeedTips(limit: 3) }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 14)
             }

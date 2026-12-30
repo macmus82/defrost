@@ -27,6 +27,7 @@ public struct RuleEngine: Sendable {
     private var sawArk = false
     private var slice: LogSlice?
     private var lastLook: Date?
+    private var rush = MemoryRush()
 
     public init(limits: Limits = Limits()) { self.limits = limits }
 
@@ -60,7 +61,11 @@ public struct RuleEngine: Sendable {
             .map { "\($0.name) \(Int($0.allCPU))%" }.joined(separator: ", ")
         let hoarders = apps.filter { $0.realMB >= 1024 && $0.name != "kernel_task" }.sorted { $0.realMB > $1.realMB }.prefix(3)
             .map { "\($0.name) \(CulpritEngine.gb($0.memMB))" }.joined(separator: ", ")
-        let most = hoarders.isEmpty ? "" : " Most is used by \(hoarders)."
+        // Whatever is growing right now is a better lead than whatever is big.
+        let grower = rush.take(apps.filter { $0.kind != .macOS }, at: now), fast = grower.flatMap { g in apps.first { $0.id == g.app } }
+        let most = (grower.map { " \($0.name) grew by \(gb($0.grewMB)) in \($0.minutes) min." } ?? "") + (hoarders.isEmpty ? "" : " Most is used by \(hoarders).")
+        let memoryFixes: [Fix] = (fast.map { $0.bundlePath != nil && $0.copies == 1 && !$0.front && !handsOff($0.id) ? [.restartApp(key: $0.id, name: $0.name)] : [] } ?? []) + [.showApps]
+        let held = apps.map(\.realMB).reduce(0, +)
 
         // Overload
         let perCore = r.load1 / Double(max(r.cores, 1))
@@ -76,11 +81,13 @@ public struct RuleEngine: Sendable {
         swap.append((now, r.swapMB)); swap.removeAll { now.timeIntervalSince($0.0) > 600 }
         let growth = r.swapMB - (swap.map(\.1).min() ?? r.swapMB)
         if let since = holds("mem.crit", r.memPressure >= 4, for: 10, now: now) {
-            add("memory", .critical, "Memory has run out", "macOS reports critical memory pressure, with \(gb(r.swapMB)) swapped to disk.\(most)", [.showApps], since)
+            add("memory", .critical, "Memory has run out", "macOS reports critical memory pressure, with \(gb(r.swapMB)) swapped to disk.\(most)", memoryFixes, since)
         } else if let since = holds("mem.warn", r.memPressure == 2, for: 30, now: now) {
-            add("memory", .warning, "Memory is getting tight", "\(Int(r.memFree))% is free and \(gb(r.swapMB)) is swapped to disk.\(most)", [.showApps], since)
+            add("memory", .warning, "Memory is getting tight", "\(Int(r.memFree))% is free and \(gb(r.swapMB)) is swapped to disk.\(most)", memoryFixes, since)
         } else if let since = holds("mem.swap", growth >= limits.swapGrowthMB, for: 0, now: now) {
-            add("memory", .warning, "Memory is spilling to disk", "Swap grew by \(gb(growth)) in the last 10 minutes.\(most)", [.showApps], since)
+            add("memory", .warning, "Memory is spilling to disk", "Swap grew by \(gb(growth)) in the last 10 minutes.\(most)", memoryFixes, since)
+        } else if let g = grower, let since = holds("mem.rush", g.grewMB >= r.ramMB * 0.125 && held >= r.ramMB * 0.75, for: 0, now: now) {
+            add("memory", .warning, "Memory is filling up fast", "At this pace the Mac will soon have to use the disk as memory.\(most)", memoryFixes, since)
         }
 
         // Audio
