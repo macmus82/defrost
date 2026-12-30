@@ -99,6 +99,19 @@ enum SelfTest {
             check("carries the plan out", pair.allSatisfy { monitor.isHeld($0.processIdentifier)?.slowed == true }, monitor.toast?.message ?? "")
             monitor.release(monitor.held)
             check("undoes it as a group", monitor.held.isEmpty)
+            // A made-up past in which this app was the problem on three days.
+            let past = (1...3).map { TimelineEvent(date: Date().addingTimeInterval(Double(-$0) * 86400), kind: .problem, title: "\(both.name) keeps working in the background", detail: "") }
+            monitor.loadSample(reading: look.reading, live: [], procs: look.procs, table: look.table, apps: look.apps, findings: [], issues: [], held: [], events: past)
+            monitor.refreshRepeaters()
+            check("notices an app that keeps coming back", monitor.repeaters.map(\.app) == [both.id], monitor.repeaters.first?.text ?? "nothing")
+            if let o = monitor.repeaters.first, let fix = monitor.lastingFixes(o).first {
+                monitor.request(fix)
+                check("keeps it slow from then on, and stops asking", pair.allSatisfy { monitor.isHeld($0.processIdentifier)?.slowed == true } && monitor.settings.calm.contains(both.id) && monitor.repeaters.isEmpty, monitor.toast?.message ?? "")
+                monitor.settings.calm.remove(both.id); monitor.followCalmRules()
+                check("until you stop that", monitor.held.isEmpty)
+                monitor.settings.settled = [:]; monitor.leaveAlone(o)
+                check("leaves it alone if you say so", monitor.held.isEmpty && monitor.repeaters.isEmpty)
+            }
             let mac = look.apps.filter { $0.kind == .macOS }
             check("leaves every part of macOS alone", !mac.isEmpty && mac.allSatisfy { !monitor.canSlow($0) && !monitor.canRestart($0) }, "\(mac.count) parts")
             let session = AppUsage(id: "/System/Library/CoreServices/loginwindow.app", name: "loginwindow", kind: .macOS, bundlePath: "/System/Library/CoreServices/loginwindow.app")
@@ -197,6 +210,8 @@ enum SelfTest {
         if history.count < 30 { skip("ranks the last 24 hours", "only \(history.count) minutes recorded so far") }
         else { check("ranks the last 24 hours", !ranked.suspects.isEmpty, "\(ranked.slow) slow of \(ranked.slow + ranked.calm) minutes, first: \(ranked.suspects.first?.name ?? "")") }
         let past = await monitor.store.vitals(since: Date().addingTimeInterval(-86400))
+        let t0 = Date(), freezes = await monitor.store.freezeHistory()
+        check("reads which apps were busy in past stalls", true, "\(freezes.count) stalls in 7 days, read in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
         if FileManager.default.fileExists(atPath: Store.freezeWatch.path) { check("reads FreezeWatch history", !past.isEmpty, "\(past.count) minutes") }
         else { skip("FreezeWatch history", "FreezeWatch isn't installed") }
         _ = await Shell.run("/usr/bin/defaults", ["delete", own])
@@ -348,6 +363,8 @@ enum Snapshots {
         bad.opensAtLogin = false; bad.lastFix = FollowUp(fix: "Calm heavy jobs", verdict: .better, text: "Load went from 148 to 31.")
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-after-fix.png"), dark: true)
         bad.opensAtLogin = true; bad.lastFix = nil
+        let stalling = stallDay()
+        await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(stalling), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-cause.png"), dark: true)
         await save(BannerView(severity: .tip, title: "I wasn't watching for a while", detail: "Defrost wasn't open from Mon 16:07 to Tue 13:55, so nothing was noticed or recorded then.", fix: .openAtLogin, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample-gap.png"), dark: true)
         bad.request(.restartArk)
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-question.png"), dark: false)
@@ -390,6 +407,20 @@ enum Snapshots {
             let part = Double(i) / 56
             return CacheSample(date: now.addingTimeInterval(Double(i - 56) * 6 * 3600), mb: total * (0.62 + 0.38 * part), items: ["Web Browser": 2150 * (0.4 + 0.6 * part), "uv (Python packages)": 9800 * (0.7 + 0.3 * part)])
         })
+        return m
+    }
+
+    /// A Mac that is mostly fine, with a stall that has a likely cause and an app that keeps coming back.
+    private static func stallDay() -> Monitor {
+        let m = Monitor(store: Store(writes: false)), r = { var r = Reading(date: Date()); r.cores = 16; r.ramMB = 49152; r.load1 = 6; r.memFree = 62; r.windowServer = 58; r.coreaudiod = 6; r.windows = 240; r.gpu = 22; return r }()
+        m.settings = Settings()
+        var game = AppUsage(id: "/Applications/Puzzle Game.app", name: "Puzzle Game", kind: .app), clean = AppUsage(id: "/Applications/Cleaner.app", name: "Cleaner", kind: .agent)
+        game.pids = [910]; game.cpu = 76; game.memMB = 900; clean.pids = [911]; clean.cpu = 113; clean.memMB = 240
+        let procs = [(Int32(910), "/Applications/Puzzle Game.app/Contents/MacOS/Puzzle Game"), (911, "/Applications/Cleaner.app/Contents/Helpers/Monitor")].map { p in var i = ProcInfo(pid: p.0, ppid: 1, uid: getuid(), cpuSeconds: 0, rssMB: 100, path: p.1); i.exec = p.1; return i }
+        var e = RuleEngine(), s = LogSlice(from: r.date.addingTimeInterval(-60), to: r.date); s.fences = 187; e.take(s)
+        let issues = e.evaluate(r, apps: [clean, game], pattern: FreezeHistory.Suspect(app: game.id, name: game.name, hits: 7, of: 8, usual: 0.012))
+        m.loadSample(reading: r, live: Array(repeating: r, count: 30), procs: procs, table: Dictionary(uniqueKeysWithValues: procs.map { ($0.pid, $0) }), apps: [clean, game], findings: [], issues: issues, held: [], events: [],
+                     repeaters: [RepeatOffender(app: clean.id, name: clean.name, times: 9, days: 5, kinds: [.background])])
         return m
     }
 

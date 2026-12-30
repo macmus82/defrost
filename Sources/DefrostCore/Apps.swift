@@ -88,7 +88,7 @@ public enum AppGrouper {
                              windows: [Int32: Int] = [:], jobs: [Int32: String] = [:]) -> [AppUsage] {
         let table = Dictionary(procs.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         let safari = procs.lazy.compactMap { bundle($0.realPath) }.first { $0.hasSuffix("/Safari.app") }
-        var out: [String: AppUsage] = [:]
+        var out: [String: AppUsage] = [:], jobTime: [String: Double] = [:]
         for p in procs where !p.path.hasPrefix("(") {
             let who = identity(of: p, in: table, safari: safari)
             var a = out[who.id] ?? who
@@ -99,14 +99,16 @@ public enum AppGrouper {
             if hung.contains(p.pid) { a.hung = true }
             if intel.contains(p.pid) { a.intel = true }
             if p.pid == front { a.front = true }
-            if let j = jobs[p.pid], !a.jobs.contains(j) { a.jobs.append(j) }
+            if let j = jobs[p.pid], !a.jobs.contains(j) { a.jobs.append(j); jobTime[j] = p.cpuSeconds }
             out[who.id] = a
         }
         return out.values.map { a in
+            // The job that has worked the most comes first, because that's the one worth turning off.
+            var a = a
+            a.jobs.sort { (jobTime[$0] ?? 0, $1) > (jobTime[$1] ?? 0, $0) }
             // Started more than once: the app's own program, running without a parent from the same app.
             guard let b = a.bundlePath, a.pids.count > 1 else { return a }
             let mine = Set(a.pids), main = a.pids.filter { p in table[p].map { $0.realPath.hasPrefix(b + "/Contents/MacOS/") && !mine.contains($0.ppid) } ?? false }
-            var a = a
             a.copies = max(1, Dictionary(grouping: main) { table[$0]!.realPath }.values.map(\.count).max() ?? 1)
             return a
         }
@@ -264,7 +266,7 @@ public enum LookBack {
     }
 
     /// The same definition of "slow" everywhere: too much queued, screens missing frames, or memory running out.
-    public static func isSlow(loadPerCore: Double, fencesPerMinute: Double, pingsPerMinute: Double, memPressure: Int) -> Bool {
-        loadPerCore >= 2.5 || fencesPerMinute >= 4 || pingsPerMinute >= 15 || memPressure >= 2
+    public static func isSlow(loadPerCore: Double, fencesPerMinute: Double, stuckApps: Int = 0, memPressure: Int) -> Bool {
+        loadPerCore >= 2.5 || fencesPerMinute >= 4 || stuckApps > 0 || memPressure >= 2
     }
 }

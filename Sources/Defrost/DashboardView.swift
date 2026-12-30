@@ -522,6 +522,7 @@ private struct SettingsPage: View {
             Section("Defrost itself") {
                 LabeledContent("CPU used by Defrost", value: monitor.ownCPU > 0 ? String(format: "%.1f%% of one core", monitor.ownCPU) : "Measuring…")
                 if !monitor.settings.hiddenTips.isEmpty { Button("Show hidden tips again") { monitor.settings.hiddenTips = [] } }
+                if monitor.settings.settled.values.contains(where: { $0 > Date() }) { Button("Ask again about apps I left alone") { monitor.settings.settled = monitor.settings.settled.filter { $0.value <= Date() } } }
                 Button("Open Defrost's data folder") { NSWorkspace.shared.open(Store.folder) }
             }
         }

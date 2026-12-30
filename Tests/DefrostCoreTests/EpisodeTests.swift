@@ -24,7 +24,7 @@ private func issue(_ id: String, _ s: Severity = .warning, since: Date) -> Defro
     @Test func comingBackSoonIsTheSameProblem() {
         let r = run(60) { s in s < 1800 && Int(s / 120) % 2 == 0 ? [issue("stall", since: t0 + s)] : [] }
         #expect(r.began == 1 && r.ended.count == 1 && r.ended[0].times == 8)
-        #expect(r.announced == 0)   // two minutes at a time never lasts long enough
+        #expect(r.announced == 1)   // each is short, but the third in a row is worth saying
     }
     @Test func aLongQuietSpellStartsANewOne() {
         let r = run(60) { s in s < 60 || s > 1800 && s < 1860 ? [issue("stall", since: t0 + s)] : [] }

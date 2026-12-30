@@ -388,6 +388,7 @@ struct CheckupPage: View {
                 if running { ProgressView().controlSize(.small) }
                 Button("Check again") { Task { await check() } }.disabled(running)
             }
+            RepeatCard()
             if !monitor.checkup.isEmpty {
                 Card(padding: 8) {
                     VStack(spacing: 0) {

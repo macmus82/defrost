@@ -7,7 +7,7 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **It judges every app by the same rules.** There is no list of known offenders.
 - **Nothing happens behind your back.** The Defrost button shows a plan, and you tick what should happen. It acts by itself only if you switch that on, and notes everything it did.
 - **Nothing leaves your Mac.** There is no network code in it, no account and no analytics.
-- **Light:** about 2% of one core and 30 MB in the background, measured on an M4 Max.
+- **Light:** a little over 1% of one core and 30 MB in the background, measured on an M4 Max.
 
 | When your Mac struggles | The plan |
 |---|---|
@@ -27,6 +27,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 | **Caches** | How much space every app and developer tool keeps in caches, how it grew, and what is in use right now. Measured every 6 hours |
 | **Checkup** | Crash and overuse reports from macOS, background jobs, Intel apps, system extensions, uptime |
 
+<img src="docs/panel-sample-cause.png" width="400" alt="Panel naming the likely cause of a stalled screen, and asking what to do about an app that keeps coming back">
+
 ![Apps page: every app ranked by impact, with a reason next to the heavy ones](docs/page-apps-sample.png)
 
 ## What it can do
@@ -34,6 +36,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Defrost:** makes a list of fixes for what's wrong right now. Anything that could cost you unsaved work starts unticked.
 - **Slow down** an app or a process. It keeps running, but only on the efficiency cores. Helpers the app starts later are slowed too. You can undo it.
 - **Tell you whether it helped:** a minute or so after a fix it measures again and says what changed, such as “Load went from 42 to 11”, or that nothing did.
+- **Name the likely cause of a stalled screen**, with the evidence: an app that stopped answering, one that crowds out the rest, or one that was busy in most of the last stalls but rarely otherwise. When nothing points to one app, it says that instead of guessing.
+- **Deal with repeat offenders for good:** an app that was the problem three times in a week, on more than one day, gets one question: keep it slow in the background from now on, turn off its background job, or leave it alone.
 - **Interrupt you only when it matters:** a problem that comes and goes counts as one, and a warning shows up when it lasts. Serious ones show up right away.
 - **Open at login**, if you say yes. When it wasn't running for a while, it tells you from when to when.
 - **Pause, quit or restart** an app or a process. Pausing can be undone too.
@@ -80,7 +84,7 @@ There is no download, because the app isn't signed with an Apple developer certi
 
 - **"Not responding" can miss an app.** It uses a macOS call that only reports an app after it ignores a click or key press. An app that hangs unnoticed in the background isn't reported.
 - **Some numbers are missing for macOS services.** Memory, disk and wake-ups can only be read for your own processes.
-- **"Busier when slow" is a hint.** It shows what happened at the same time, not what caused it.
+- **"Busier when slow" and "most likely" are hints.** They show what happened at the same time, not what caused it. macOS doesn't log which app held up the screen. It takes at least four stalls before Defrost sees a pattern.
 - **The thresholds come from one 16-core Mac.** The overload limits scale with your number of cores. The others are in [`Rules.swift`](Sources/DefrostCore/Rules.swift) and [`Apps.swift`](Sources/DefrostCore/Apps.swift).
 - **Clearing a cache can free less than it says.** Some tools share files between their cache and your projects, and those stay on the disk as long as a project uses them.
 - **Caches of macOS and of sandboxed apps aren't counted.** Sandboxed apps include most from the App Store. Looking into those folders makes macOS ask for permission, and Defrost doesn't need it.

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var alerts: Alerts?
     private var hotkey: Hotkey?
     private var activity: NSObjectProtocol?
+    private var drawn = ""
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // Without this, macOS slows the timers of an app that has no windows, and the measurements with them.
@@ -74,12 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         case .warning: ("exclamationmark.triangle.fill", .systemOrange, monitor.issues.first?.title ?? "Needs a look")
         case .critical: ("flame.fill", .systemRed, monitor.issues.first?.title ?? "In trouble")
         }
+        let title = monitor.settings.showLoad ? " " + (monitor.reading.map { String(Int($0.load1.rounded())) } ?? "–") : ""
+        // Drawing the same icon again costs more than comparing.
+        guard drawn != symbol + words + title else { return }
+        drawn = symbol + words + title
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: words)
         image?.isTemplate = true
         b.image = image
         b.contentTintColor = color
         b.toolTip = "Defrost: \(words)"
-        b.title = monitor.settings.showLoad ? " " + (monitor.reading.map { String(Int($0.load1.rounded())) } ?? "–") : ""
+        b.title = title
     }
 
     @objc private func toggle() { popover.isShown ? popover.performClose(nil) : showPanel() }

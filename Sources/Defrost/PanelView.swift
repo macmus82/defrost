@@ -20,6 +20,7 @@ struct PanelView: View {
                     LoginCard()
                     FollowUpCard()
                     if !monitor.issues.isEmpty { VStack(spacing: 8) { ForEach(monitor.issues) { IssueCard(issue: $0) } } }
+                    RepeatCard()
                     if !monitor.held.isEmpty { Card { HeldList() } }
                     weighing
                     vitals

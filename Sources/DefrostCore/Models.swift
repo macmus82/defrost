@@ -77,9 +77,19 @@ public struct LogSlice: Sendable {
     public var overloads = 0
     public var overloadApps: [String: Int] = [:]
     public var pingPids: [Int32: Int] = [:]
+    /// Apps with a Dock icon that kept failing to answer, by app id. Filled in by whoever knows the apps; see `keepVisible`.
+    public var stuckApps: [String: Int] = [:]
     public var switches: [StageSwitch] = []
 
     public init(from: Date, to: Date, complete: Bool = true) { self.from = from; self.to = to; self.complete = complete }
+
+    /// macOS also asks invisible helpers of its own, and those often don't answer although nothing is wrong. On one Mac that
+    /// was behind 9 of 10 reported stalls. So only apps you can see count, and only when they missed three questions a minute.
+    public mutating func keepVisible(_ app: (Int32) -> String?) {
+        var by: [String: Int] = [:]
+        for (pid, n) in pingPids { if let a = app(pid) { by[a] = max(by[a] ?? 0, n) } }
+        stuckApps = by.filter { perMinute($0.value) >= 3 }
+    }
 
     public var minutes: Double { max(to.timeIntervalSince(from) / 60, 1.0 / 60) }
     public func perMinute(_ n: Int) -> Double { Double(n) / max(minutes, 1) }
@@ -117,6 +127,9 @@ public enum Fix: Hashable, Codable, Sendable {
     case restartWindowManager, restartDock, restartScreenshots
     case calmHeavyJobs
     case openAtLogin
+    /// Slow whenever it isn't in front, from now on.
+    case keepSlow(key: String, name: String)
+    case showLoginItems
     /// Turns a background job off and keeps it off.
     case turnOffJob(label: String, name: String)
     case restartApp(key: String, name: String), slowApp(key: String, name: String)
@@ -131,7 +144,9 @@ public struct Issue: Identifiable, Hashable, Sendable {
     public var detail: String
     public var fixes: [Fix]
     public var since: Date
-    public init(id: String, severity: Severity, title: String, detail: String, fixes: [Fix], since: Date) {
-        self.id = id; self.severity = severity; self.title = title; self.detail = detail; self.fixes = fixes; self.since = since
+    /// The app it's about, when there is one.
+    public var app: String?
+    public init(id: String, severity: Severity, title: String, detail: String, fixes: [Fix], since: Date, app: String? = nil) {
+        self.app = app; self.id = id; self.severity = severity; self.title = title; self.detail = detail; self.fixes = fixes; self.since = since
     }
 }

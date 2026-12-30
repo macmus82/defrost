@@ -26,6 +26,8 @@ extension Fix {
         case .restartDock: FixInfo(title: "Restart Dock", symbol: "dock.rectangle", warning: "The Dock, Mission Control and desktop pictures disappear for a second or two. Windows stay open.")
         case .restartScreenshots: FixInfo(title: "Restart screenshots", symbol: "camera.viewfinder", warning: "For screenshots that are stuck or don't start. Stops a screen recording under way, and a screenshot still showing in the corner may be lost. Some menu bar icons disappear for a moment.")
         case .openAtLogin: FixInfo(title: "Open at login", symbol: "power")
+        case .keepSlow(_, let name): FixInfo(title: "Keep \(name) slow in the background", symbol: "tortoise")
+        case .showLoginItems: FixInfo(title: "See login items", symbol: "person.badge.key", opensPage: true)
         case .calmHeavyJobs: FixInfo(title: "Calm heavy jobs", symbol: "tortoise")
         case .turnOffJob(let label, let name): FixInfo(title: "Turn off \(name)", symbol: "stop.circle", warning: "Stops the background job \(label) and keeps it off after a restart. What it does for you stops too. You can turn it back on under Background jobs.")
         case .restartApp(_, let name): FixInfo(title: "Restart \(name)", symbol: "arrow.clockwise", warning: "Quits \(name) and opens it again.")

@@ -107,7 +107,7 @@ final class Monitor {
     var opensAtLogin = true
     var pending: Pending?
     var page: Page = .overview
-    var settings: Settings { didSet { if settings != oldValue { settingsChanged = Date(); if !settings.autoDefrost || !settings.autoCalm { restoreAutoSlowed() }; store.saveSettings(settings); onSettings?(); refreshTips() } } }
+    var settings: Settings { didSet { if settings != oldValue { settingsChanged = Date(); if !settings.autoDefrost || !settings.autoCalm { restoreAutoSlowed() }; store.saveSettings(settings); onSettings?(); refreshTips(); refreshRepeaters() } } }
 
     @ObservationIgnored let store: Store
     @ObservationIgnored var cacheRoots = CacheDisk.roots
@@ -131,7 +131,11 @@ final class Monitor {
     @ObservationIgnored private(set) var table: [Int32: ProcInfo] = [:]
     @ObservationIgnored private var appMinute: [String: AppMinute.Row] = [:]
     @ObservationIgnored private var appLooks = 0.0
-    @ObservationIgnored private var pingsPerMinute = 0.0
+    @ObservationIgnored private var stuckApps = 0
+    @ObservationIgnored private var freezes = FreezeHistory()
+    /// Apps with a Dock icon by process id, kept a few minutes longer than they run, because the log is read later.
+    @ObservationIgnored private var visible: [Int32: (app: String, seen: Date)] = [:]
+    private(set) var repeaters: [RepeatOffender] = []
     /// Processes slowed by a "keep slow in the background" rule. Those follow the app as it comes to the front.
     @ObservationIgnored private var ruleSlowed: Set<Int32> = []
     /// Apps you agreed to stop by force. Used once, and only if the app is still stuck by then.
@@ -168,6 +172,7 @@ final class Monitor {
         displays = Displays.read()
         if store.writes { refreshLogin(); noteGap() }
         store.tidy(events: events)
+        refreshRepeaters()
         tasks = [
             Task { [weak self] in
                 guard let self else { return }
@@ -212,6 +217,11 @@ final class Monitor {
                 }
             },
             Task { [weak self] in
+                try? await Task.sleep(for: .seconds(40))
+                guard let self else { return }
+                self.freezes = await self.store.freezeHistory()
+            },
+            Task { [weak self] in
                 try? await Task.sleep(for: .seconds(90))
                 while !Task.isCancelled {
                     guard let self else { return }
@@ -237,7 +247,9 @@ final class Monitor {
     }
 
     private func nap() async {
-        let t = Task { _ = try? await Task.sleep(for: .seconds(viewers > 0 ? 3 : 10)) }
+        // A Mac that is fine is looked at less often, because looking costs something too.
+        let calm = issues.isEmpty && (lastFix == nil || lastFix?.verdict != nil)
+        let t = Task { _ = try? await Task.sleep(for: .seconds(viewers > 0 ? 3 : calm ? 15 : 10)) }
         napping = t; await t.value; napping = nil
     }
     private func wake() { napping?.cancel() }
@@ -245,7 +257,9 @@ final class Monitor {
     private func tick() async {
         let paused = Set(held.filter(\.paused).map(\.pid))
         let context = AppContext.read(windows: windows.byPid, jobs: Dictionary(jobs.compactMap { j in j.pid.map { ($0, j.id) } }, uniquingKeysWith: { a, _ in a }), paused: paused)
-        guard let s = await sampler.sample(context) else { return }
+        guard let s = await sampler.sample(context, watched: viewers > 0) else { return }
+        for (pid, app) in context.regularPids { visible[pid] = (app, Date()) }
+        visible = visible.filter { Date().timeIntervalSince($0.value.seen) < 300 }
         var r = s.reading
         r.windows = windows.total; r.windowProbeMs = windows.answerMs
         procs = s.procs
@@ -261,7 +275,11 @@ final class Monitor {
         apps = all.sorted { ($0.impact(cores: r.cores, ramMB: r.ramMB), $1.id) > ($1.impact(cores: r.cores, ramMB: r.ramMB), $0.id) }
         findings = culprits.evaluate(all, at: r.date, cores: r.cores, ramMB: r.ramMB).filter { !settings.ignored.contains($0.app) }
             .sorted { ($0.serious ? 1 : 0, $1.since, $1.id) > ($1.serious ? 1 : 0, $0.since, $0.id) }
-        apply(engine.evaluate(r, apps: all, findings: findings, windowOwners: windows.owners.map { ($0.name, $0.count) }))
+        // An app you chose to keep slow may stay busy. That's settled, so it isn't reported again.
+        let open = findings.filter { $0.kind != .cpu || !settings.calm.contains($0.app) }
+        apply(engine.evaluate(r, apps: all, findings: open, windowOwners: windows.owners.map { ($0.name, $0.count) }, pattern: stallSuspect(all),
+                              handsOff: { [self] k in app(k).map { !canSlow($0) || isProtected($0) } ?? true }, repeaters: Set(repeaters.map(\.app))))
+        if live.count == 1 { refreshRepeaters() }   // older entries only have names, which mean something once the apps are known
         followCalmRules()
         followSlowedApps()
         record(r)
@@ -270,9 +288,11 @@ final class Monitor {
     }
 
     private func take(_ s: LogSlice) {
+        var s = s
+        s.keepVisible { visible[$0]?.app }
         lastLog = s
         engine.take(s)
-        fencesPerMinute = s.perMinute(s.fences); pingsPerMinute = s.perMinute(s.pings)
+        fencesPerMinute = s.perMinute(s.fences); stuckApps = s.stuckApps.count
         if !s.switches.isEmpty {
             switches = Array((switches + s.switches).suffix(2000))
             store.saveSwitches(switches)
@@ -303,7 +323,8 @@ final class Monitor {
     func apply(_ new: [Issue]) {
         let step = episodes.take(new, at: Date()), new = step.issues
         for e in step.ended { log(.cleared, "Over: \(e.title)", e.text, at: e.to) }
-        for i in step.began { log(.problem, i.title, i.detail) }
+        for i in step.began { log(.problem, i.title, i.detail, app: i.app) }
+        if step.began.contains(where: { $0.app != nil }) { refreshRepeaters() }
         for i in step.announce { notify?(i) }
         if !autoSlowed.isEmpty, !new.contains(where: { Self.overloads.contains($0.id) }) { restoreAutoSlowed() }
         if issues != new { issues = new }
@@ -348,11 +369,14 @@ final class Monitor {
         func avg(_ f: (Reading) -> Double) -> Double { minute.map(f).reduce(0, +) / Double(minute.count) }
         store.append(MinuteRecord(date: r.date, load: avg(\.load1), ws: avg(\.windowServer), coreaudiod: avg(\.coreaudiod), ark: avg { $0.arkaudiod ?? 0 },
                                   gpu: avg(\.gpu), swapMB: r.swapMB, fences: fencesPerMinute, windows: r.windows, answerMs: r.windowProbeMs, ownCPU: ownCPU))
-        let slow = LookBack.isSlow(loadPerCore: avg(\.load1) / Double(max(r.cores, 1)), fencesPerMinute: fencesPerMinute, pingsPerMinute: pingsPerMinute, memPressure: minute.map(\.memPressure).max() ?? 1)
+        let slow = LookBack.isSlow(loadPerCore: avg(\.load1) / Double(max(r.cores, 1)), fencesPerMinute: fencesPerMinute, stuckApps: stuckApps, memPressure: minute.map(\.memPressure).max() ?? 1)
         func short(_ v: Double) -> Double { (v * 10).rounded() / 10 }
         let rows = appMinute.values.map { AppMinute.Row(key: $0.key, name: $0.name, cpu: short($0.cpu / appLooks), mem: $0.mem.rounded(), gpu: short($0.gpu / appLooks), disk: short($0.disk / appLooks)) }
-        store.append(AppMinute(date: r.date, slow: slow, rows: Array(rows.sorted { $0.cpu + $0.mem / 200 > $1.cpu + $1.mem / 200 }.prefix(25))))
+        let top = Array(rows.sorted { $0.cpu + $0.mem / 200 > $1.cpu + $1.mem / 200 }.prefix(25))
+        store.append(AppMinute(date: r.date, slow: slow, rows: top))
+        freezes.add(at: r.date, stalled: fencesPerMinute >= engine.limits.fencesPerMinute, rows: top)
         minute = []; appMinute = [:]; appLooks = 0
+        refreshRepeaters()
     }
 
     func lookBack(_ seconds: Double) async -> (slow: Int, calm: Int, suspects: [Suspect]) {
@@ -363,11 +387,41 @@ final class Monitor {
     }
 
     /// `at` is for things that are only certain a while after they happened, such as the end of a problem.
-    func log(_ kind: TimelineEvent.Kind, _ title: String, _ detail: String, at date: Date = Date()) {
-        let e = TimelineEvent(date: date, kind: kind, title: title, detail: detail)
+    func log(_ kind: TimelineEvent.Kind, _ title: String, _ detail: String, at date: Date = Date(), app: String? = nil) {
+        let e = TimelineEvent(date: date, kind: kind, title: title, detail: detail, app: app)
         events.insert(e, at: (events.lastIndex { $0.date <= date } ?? -1) + 1)
         if events.count > 500 { events.removeFirst(events.count - 500) }
         store.append(e, to: "events.jsonl")
+    }
+
+    // MARK: Causes and repeat offenders
+
+    private func stallSuspect(_ all: [AppUsage]) -> FreezeHistory.Suspect? {
+        let own = Bundle.main.bundlePath, system = Set(all.filter { $0.kind == .macOS }.map(\.id))
+        return freezes.suspect(busyNow: Set(all.filter { $0.allCPU >= FreezeHistory.busy }.map(\.id))) { $0 == own || system.contains($0) || $0.hasPrefix("macos:") || $0.hasPrefix("/System/") }
+    }
+
+    func refreshRepeaters() {
+        let byName = Dictionary(apps.map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
+        let all = events.filter { $0.kind == .problem }.compactMap { e -> Offense? in
+            if let r = Offense.read(title: e.title) { return (e.app ?? byName[r.name]).map { Offense(date: e.date, app: $0, name: r.name, kind: r.kind) } }
+            return e.app.map { Offense(date: e.date, app: $0, name: appName($0), kind: .stall) }
+        }
+        let new = RepeatOffender.find(all, now: Date(), settled: settings.settled).filter { o in
+            !settings.calm.contains(o.app) && !settings.ignored.contains(o.app) && !(app(o.app).map { isProtected($0) || !canSlow($0) } ?? true)
+        }
+        if new != repeaters { repeaters = new }
+    }
+
+    /// Lasting fixes for an app that keeps coming back, mildest first.
+    func lastingFixes(_ o: RepeatOffender) -> [Fix] {
+        let mine = app(o.app)?.jobs.compactMap { id in jobs.first { $0.id == id && !$0.system } }.first
+        return [.keepSlow(key: o.app, name: o.name), mine.map { .turnOffJob(label: $0.id, name: $0.name) } ?? .showLoginItems]
+    }
+
+    func leaveAlone(_ o: RepeatOffender) {
+        settings.settled[o.app] = .distantFuture
+        log(.note, "Left alone: \(o.name)", "You won't be asked about it again. You can change that in Settings.")
     }
 
     // MARK: Automatic defrost. Off unless switched on, and at most once every 30 minutes per rule. It does the mild part of what
@@ -473,6 +527,11 @@ final class Monitor {
                 self.toast = Toast(ok: done.count == c.count, message: done.count == c.count ? "Slowed \(done.count) job\(done.count == 1 ? "" : "s"). Undo it in the list of slowed jobs." : "Slowed \(done.count) of \(c.count). The others had ended or macOS didn't allow it.")
             }
         case .slowApp(let key, _): if let a = app(key) { slow(a) }
+        case .keepSlow(let key, let name):
+            settings.calm.insert(key); settings.settled[key] = Date()
+            followCalmRules()
+            finish(fix.info.title, ActionResult(ok: true, message: "\(name) now runs on the efficiency cores whenever it isn't in front, also after a restart. You can stop that in Settings."))
+        case .showLoginItems: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!)
         case .openAtLogin: finish(fix.info.title, setLogin(true))
         case .restartApp(let key, _):
             guard let a = app(key) else { return }
@@ -510,11 +569,12 @@ final class Monitor {
                 let got = await AudioProbe.setRate(uid: uid, to: 48_000)
                 r = got == 48_000 ? ActionResult(ok: true, message: "\(name) now runs at 48 kHz.")
                     : ActionResult(ok: false, message: "\(name) didn't accept 48 kHz. Change it in Loopback instead.")
-            case .calmHeavyJobs, .openAtLogin, .slowApp, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches: r = ActionResult(ok: true, message: "")
+            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches: r = ActionResult(ok: true, message: "")
             }
             busy.remove(fix)
             finish(fix.info.title, r)
             if r.ok { followUp(fix.info.title, before) }
+            if r.ok, case .turnOffJob(let label, _) = fix, let a = apps.first(where: { $0.jobs.contains(label) }) { settings.settled[a.id] = Date() }
             switch fix {
             case .setRate48, .restartCoreAudio, .restartAllAudio: await refreshAudio()
             case .turnOffJob: await refreshJobs()
@@ -964,7 +1024,8 @@ final class Monitor {
         self.caches = caches; cacheSamples = samples; cachesAt = Date(); cachePicks = Set(caches.filter { $0.routine && $0.mb >= 10 }.map(\.id))
     }
 
-    func loadSample(reading: Reading, live: [Reading], procs: [ProcInfo], table: [Int32: ProcInfo], apps: [AppUsage], findings: [Finding], issues: [Issue], held: [HeldProcess], events: [TimelineEvent]) {
+    func loadSample(reading: Reading, live: [Reading], procs: [ProcInfo], table: [Int32: ProcInfo], apps: [AppUsage], findings: [Finding], issues: [Issue], held: [HeldProcess], events: [TimelineEvent], repeaters: [RepeatOffender] = []) {
+        self.repeaters = repeaters
         self.reading = reading; self.live = live; self.procs = procs; self.table = table; self.apps = apps; self.findings = findings; self.issues = issues; self.held = held; self.events = events
     }
 }

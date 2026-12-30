@@ -3,7 +3,7 @@ import Foundation
 /// Limits for the system-wide rules. They come from two weeks of logs on a 16-core Mac; the comments say what each one is
 /// based on. Limits for single apps are in CulpritEngine.
 public struct Limits: Sendable {
-    public var loadPerCoreWarning = 2.5       // failed pings climb clearly from about load 40 on 16 cores
+    public var loadPerCoreWarning = 2.5       // trouble climbs clearly from about load 40 on 16 cores
     public var loadPerCoreCritical = 5.0      // a day that felt frozen sat above this for hours
     public var swapGrowthMB = 2048.0          // within 10 minutes
     public var arkCPU = 50.0                  // 54–93% when stuck; normally 3–8%
@@ -11,7 +11,6 @@ public struct Limits: Sendable {
     public var coreaudiodCPU = 80.0           // screen stalls were about 20x more common above this
     public var windowServerCPU = 100.0        // median is about 45%
     public var fencesPerMinute = 4.0          // normal is 0.2
-    public var pingsPerMinute = 15.0          // normal is 3
     public var overloadsPerMinute = 100.0
     public var slowSwitchMs = 800             // about 1% of switches
     public var backgroundCPU = 80.0           // of one core, for 10 minutes, by something without a window
@@ -47,14 +46,15 @@ public struct RuleEngine: Sendable {
 
     public mutating func take(_ s: LogSlice) { slice = s }
 
-    public mutating func evaluate(_ r: Reading, apps: [AppUsage], findings: [Finding] = [], windowOwners: [(String, Int)] = []) -> [Issue] {
+    public mutating func evaluate(_ r: Reading, apps: [AppUsage], findings: [Finding] = [], windowOwners: [(String, Int)] = [],
+                                  pattern: FreezeHistory.Suspect? = nil, handsOff: (String) -> Bool = { _ in false }, repeaters: Set<String> = []) -> [Issue] {
         let now = r.date
         // After sleep, "high for 5 minutes" has to be earned again.
         if let last = lastLook, now.timeIntervalSince(last) > 120 { trueSince = [:]; lastTrue = [:]; active = [:]; swap = [] }
         lastLook = now
         var out: [Issue] = []
-        func add(_ id: String, _ sev: Severity, _ title: String, _ detail: String, _ fixes: [Fix], _ since: Date) {
-            out.append(Issue(id: id, severity: sev, title: title, detail: detail, fixes: fixes, since: since))
+        func add(_ id: String, _ sev: Severity, _ title: String, _ detail: String, _ fixes: [Fix], _ since: Date, app: String? = nil) {
+            out.append(Issue(id: id, severity: sev, title: title, detail: detail, fixes: fixes, since: since, app: app))
         }
         let biggest = apps.filter { $0.allCPU >= 30 && $0.name != "kernel_task" }.sorted { $0.allCPU > $1.allCPU }.prefix(3)
             .map { "\($0.name) \(Int($0.allCPU))%" }.joined(separator: ", ")
@@ -114,10 +114,12 @@ public struct RuleEngine: Sendable {
             guard let a = byID[f.app] else { continue }
             if f.kind == .hung, now.timeIntervalSince(f.since) >= 30 {
                 add("hung:\(a.id)", .warning, "\(a.name) isn't responding", "It has been stuck since \(f.since.formatted(date: .omitted, time: .shortened))." + (a.kind == .macOS ? " It's part of macOS, so give it a minute. If it stays stuck, restart the Mac." : " It may recover by itself. Restarting it loses anything it hasn't saved."),
-                    a.kind == .macOS ? [.showApps] : [.restartApp(key: a.id, name: a.name), .showApps], f.since)
+                    a.kind == .macOS ? [.showApps] : [.restartApp(key: a.id, name: a.name), .showApps], f.since, app: a.id)
             }
             if f.kind == .cpu, a.kind == .agent, a.allCPU >= limits.backgroundCPU, now.timeIntervalSince(f.since) >= 600 {
-                add("background:\(a.id)", .warning, "\(a.name) keeps working in the background", f.text + ".", (a.jobs.first.map { [.turnOffJob(label: $0, name: a.name)] } ?? []) + [.slowApp(key: a.id, name: a.name), .showApps], f.since)
+                add("background:\(a.id)", .warning, "\(a.name) keeps working in the background", f.text + ".",
+                    // The third time in a week, slowing it once more isn't much of a fix.
+                    repeaters.contains(a.id) ? [.keepSlow(key: a.id, name: a.name), .showApps] : (a.jobs.first.map { [.turnOffJob(label: $0, name: a.name)] } ?? []) + [.slowApp(key: a.id, name: a.name), .showApps], f.since, app: a.id)
             }
         }
 
@@ -134,11 +136,18 @@ public struct RuleEngine: Sendable {
 
         // From the system log. A slice describes about a minute, and is ignored once it's old or was cut short.
         if let s = slice, now.timeIntervalSince(s.to) < 150 {
-            let fences = s.perMinute(s.fences), pings = s.perMinute(s.pings)
-            if fences >= limits.fencesPerMinute || pings >= limits.pingsPerMinute {
-                add("stall", .warning, "The screen stalled",
-                    "\(s.fences) drawing time-outs and \(s.pings) apps slow to answer in the last \(max(1, Int(s.minutes.rounded()))) min." + (biggest.isEmpty ? "" : " Busiest: \(biggest)."),
-                    perCore >= 1.5 ? [.calmHeavyJobs, .showApps] : [.showApps], s.from)
+            let stuck = s.stuckApps.filter { byID[$0.key] != nil && !byID[$0.key]!.hung }
+            if s.perMinute(s.fences) >= limits.fencesPerMinute || !stuck.isEmpty {
+                let late = s.perMinute(s.fences) >= limits.fencesPerMinute
+                let cause = StallCause.find(stuck: stuck, apps: apps, loadPerCore: perCore, cores: r.cores, pattern: pattern)
+                var fixes: [Fix] = [.showApps]
+                if let c = cause, !handsOff(c.app) { fixes.insert(c.basis == .notAnswering ? .restartApp(key: c.app, name: c.name) : .slowApp(key: c.app, name: c.name), at: 0) }
+                else if perCore >= 1.5 { fixes.insert(.calmHeavyJobs, at: 0) }
+                let m = Int(s.minutes.rounded()), window = m > 1 ? "in the last \(m) minutes" : "in the last minute"
+                add("stall", .warning, late ? "The screen stalled" : "\(cause?.name ?? "An app") was slow to answer",
+                    (late ? "\(s.fences) redraws came too late \(window)." : "It didn't react to macOS \(window).")
+                        + (cause.map { late ? " " + $0.text : "" } ?? " Nothing points to one app." + (biggest.isEmpty ? "" : " Busiest: \(biggest).")),
+                    fixes, s.from, app: cause.flatMap { $0.basis == .crowding ? nil : $0.app })
             }
             if s.gpuHangs > 0 {
                 add("webgpu", .warning, "A browser's graphics process hung", "Reported \(s.gpuHangs)x in the last minute. Reloading the heaviest tab usually clears it.", [.showApps], s.from)

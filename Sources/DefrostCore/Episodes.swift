@@ -88,7 +88,9 @@ public struct EpisodeTracker: Sendable {
 
     private func shouldAnnounce(_ i: Issue, _ e: Episode, _ now: Date) -> Bool {
         guard i.severity >= .warning else { return false }
-        if i.severity < .critical, now.timeIntervalSince(e.runStart) < Self.patience(i.id) { return false }
+        if i.severity < .critical, now.timeIntervalSince(e.runStart) < Self.patience(i.id),
+           // A stalled screen lasts seconds, not minutes. What makes it a problem is that it keeps happening.
+           i.id != "stall" || e.times < 3 { return false }
         guard let a = announced[i.id] else { return true }
         if i.severity > a.severity { return true }
         return now.timeIntervalSince(a.at) >= (i.severity == .critical ? Self.repeatCritical : Self.repeatWarning)

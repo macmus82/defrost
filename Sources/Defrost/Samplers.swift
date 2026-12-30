@@ -59,6 +59,11 @@ struct AppContext: Sendable {
     var intel: Set<Int32> = []
     var windows: [Int32: Int] = [:]
     var jobs: [Int32: String] = [:]
+    /// Bundle paths of the apps with a Dock icon, by process id.
+    var regularPids: [Int32: String] = [:]
+
+    /// These never change while a process runs, and asking macOS for them takes most of the time of a look.
+    @MainActor private static var known: [Int32: (bundle: String?, intel: Bool)] = [:]
 
     private typealias Connection = @convention(c) () -> Int32
     private typealias Unresponsive = @convention(c) (Int32, UnsafePointer<ProcessSerialNumber>) -> Bool
@@ -75,11 +80,16 @@ struct AppContext: Sendable {
     @MainActor static func read(windows: [Int32: Int], jobs: [Int32: String], paused: Set<Int32>) -> AppContext {
         var c = AppContext(windows: windows, jobs: jobs)
         c.front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        var now: [Int32: (bundle: String?, intel: Bool)] = [:]
         for a in NSWorkspace.shared.runningApplications {
-            if a.activationPolicy == .regular, let b = a.bundleURL?.path { c.regular.insert(b) }
-            if a.executableArchitecture == NSBundleExecutableArchitectureX86_64 { c.intel.insert(a.processIdentifier) }
-            if a.activationPolicy != .prohibited, !paused.contains(a.processIdentifier), check?(a.processIdentifier) == true { c.hung.insert(a.processIdentifier) }
+            let pid = a.processIdentifier, policy = a.activationPolicy
+            let k = known[pid] ?? (a.bundleURL?.path, a.executableArchitecture == NSBundleExecutableArchitectureX86_64)
+            if k.bundle != nil, known[pid] != nil || a.isFinishedLaunching { now[pid] = k }
+            if policy == .regular, let b = k.bundle { c.regular.insert(b); c.regularPids[pid] = b }
+            if k.intel { c.intel.insert(pid) }
+            if policy != .prohibited, !paused.contains(pid), check?(pid) == true { c.hung.insert(pid) }
         }
+        known = now   // forgets what has ended, so a reused process id starts fresh
         return c
     }
 }
@@ -95,7 +105,7 @@ actor SystemSampler {
 
     struct Result: Sendable { var reading: Reading; var procs: [ProcInfo]; var table: [Int32: ProcInfo]; var apps: [AppUsage]; var primed: Bool }
 
-    func sample(_ context: AppContext = AppContext()) async -> Result? {
+    func sample(_ context: AppContext = AppContext(), watched: Bool = true) async -> Result? {
         let ps = await Shell.run("/bin/ps", PS.arguments, timeout: 20)
         guard ps.ok else { return nil }
         let now = Date()
@@ -106,8 +116,9 @@ actor SystemSampler {
         let me = getuid(), gpu = Totals.gpuSeconds()
         for i in table.indices {
             let pid = table[i].pid
-            table[i].exec = executablePath(pid)
-            table[i].responsible = Totals.responsible?(pid)
+            // The same process as last time still runs the same program. Before anything is changed, that's checked again.
+            if let o = previous[pid], o.path == table[i].path, o.ppid == table[i].ppid, o.cpuSeconds <= table[i].cpuSeconds, o.exec != nil { table[i].exec = o.exec; table[i].responsible = o.responsible }
+            else { table[i].exec = executablePath(pid); table[i].responsible = Totals.responsible?(pid) }
             if table[i].uid == me { table[i].totals = Totals.read(pid) }
             if let g = gpu[pid] {
                 if table[i].totals == nil { table[i].totals = ProcInfo.Totals(footprintMB: table[i].rssMB) }
@@ -115,9 +126,9 @@ actor SystemSampler {
             }
         }
         // For a process with far more memory than is loaded, only `top` says how much of it is compressed. It takes
-        // about 0.4 s of CPU, so it runs only when there is such a process, and then at most every 5 minutes.
+        // about 0.4 s of CPU, so it runs only when there is such a process, and then at most every 5 minutes, or 15 when nobody is looking.
         let puzzling = table.filter { $0.memMB - $0.rssMB >= 1024 }.map(\.pid)
-        if !puzzling.isEmpty, now.timeIntervalSince(compressedAt) >= (puzzling.allSatisfy { compressed[$0] != nil } ? 300 : 60) {
+        if !puzzling.isEmpty, now.timeIntervalSince(compressedAt) >= (puzzling.allSatisfy { compressed[$0] != nil } ? (watched ? 300 : 900) : 60) {
             compressedAt = now
             let t = await Shell.run("/usr/bin/top", ["-l", "1", "-n", "5000", "-stats", "pid,cmprs"], timeout: 15)
             if t.ok { compressed = PS.parseCompressed(t.out) }

@@ -8,6 +8,8 @@ struct TimelineEvent: Codable, Identifiable, Hashable, Sendable {
     var kind: Kind
     var title: String
     var detail: String
+    /// The app it's about, so that repeat offenders can be counted.
+    var app: String? = nil
 }
 
 /// Something Defrost slowed down or paused, kept so that it can always be undone.
@@ -49,6 +51,8 @@ struct Settings: Codable, Equatable {
     var calm: Set<String> = []
     /// You said no to opening at login, so it isn't asked again.
     var loginDeclined = false
+    /// When you last decided what to do about a repeat offender, by app id. In the far future: leave it alone for good.
+    var settled: [String: Date] = [:]
 
     init() {}
     // Missing keys fall back to defaults, so adding a setting later doesn't wipe the others.
@@ -63,6 +67,7 @@ struct Settings: Codable, Equatable {
             if !autoDefrost { autoRestartArk = true; autoCalm = true }
         }
         loginDeclined = get(.loginDeclined, false)
+        settled = (try? c.decode([String: Date].self, forKey: .settled)) ?? [:]
         clearCaches = get(.clearCaches, false); clearMemory = get(.clearMemory, false)
         cacheLimitGB = max(1, (try? c.decode(Int.self, forKey: .cacheLimitGB)) ?? 10)
         quiet = (try? c.decode(QuietHours.self, forKey: .quiet)) ?? QuietHours()
@@ -151,10 +156,27 @@ final class Store: @unchecked Sendable {
                 for line in v.split(separator: "\n") {
                     let m = line.prefix(16)
                     guard let at = minute.date(from: String(m)), at >= since, at < end, let r = rows[m], let x = Vitals.parse(line) else { continue }
-                    old.append(AppMinute(date: at, slow: LookBack.isSlow(loadPerCore: x.load1 / Double(max(cores, 1)), fencesPerMinute: x.fences, pingsPerMinute: x.pings, memPressure: 1), rows: Array(r.values)))
+                    old.append(AppMinute(date: at, slow: LookBack.isSlow(loadPerCore: x.load1 / Double(max(cores, 1)), fencesPerMinute: x.fences, memPressure: 1), rows: Array(r.values)))
                 }
             }
             return old + own
+        }.value
+    }
+
+    /// The last week of stalls and who was busy, put together from the two files each minute is written to.
+    func freezeHistory() async -> FreezeHistory {
+        await Task.detached(priority: .utility) {
+            struct Stamp: Decodable { var date: Date; var fences: Double }
+            var h = FreezeHistory()
+            let since = Date().addingTimeInterval(-7 * 86400)
+            for n in 0...7 {
+                let day = Self.day.string(from: since.addingTimeInterval(Double(n) * 86400))
+                let fences = Dictionary(self.lines(Stamp.self, Self.folder.appending(path: "minutes-\(day).jsonl")).map { ($0.date, $0.fences) }, uniquingKeysWith: { a, _ in a })
+                for m in self.lines(AppMinute.self, Self.folder.appending(path: "apps-\(day).jsonl")) where m.date >= since {
+                    if let f = fences[m.date] { h.add(at: m.date, stalled: f >= Limits().fencesPerMinute, rows: m.rows) }
+                }
+            }
+            return h
         }.value
     }
 

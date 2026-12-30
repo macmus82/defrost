@@ -207,6 +207,28 @@ struct LoginCard: View {
 }
 
 /// Says whether the last fix changed anything.
+/// An app that keeps being the problem, with fixes that last. One at a time, so it stays a suggestion.
+struct RepeatCard: View {
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        if let o = monitor.repeaters.first {
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(o.name) keeps coming back").fontWeight(.semibold)
+                    Text(o.text + " Fix it for good?").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(monitor.lastingFixes(o).enumerated()), id: \.element) { i, fix in
+                            let label = Text(i == 0 ? "Keep it slow in the background" : fix.info.title + (fix.info.warning == nil ? "" : "…"))
+                            if i == 0 { Button { monitor.request(fix) } label: { label }.buttonStyle(.borderedProminent) } else { Button { monitor.request(fix) } label: { label } }
+                        }
+                        Button("Leave it alone") { monitor.leaveAlone(o) }
+                    }.controlSize(.small)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
 struct FollowUpCard: View {
     @Environment(Monitor.self) private var monitor
     var body: some View {
