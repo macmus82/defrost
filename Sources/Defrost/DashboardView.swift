@@ -39,6 +39,8 @@ struct PageView: View {
                 case .timeline: TimelinePage()
                 case .jobs: JobsPage()
                 case .caches: CachesPage()
+                case .tabs: TabsPage()
+                case .disk: DiskPage()
                 case .settings: SettingsPage()
                 }
             }

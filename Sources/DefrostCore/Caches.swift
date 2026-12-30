@@ -45,7 +45,9 @@ public struct CacheSample: Codable, Sendable {
     public var date: Date
     public var mb: Double
     public var items: [String: Double]
-    public init(date: Date, mb: Double, items: [String: Double]) { self.date = date; self.mb = mb; self.items = items }
+    /// Free space on the disk. Not in samples from before 2.8.
+    public var freeGB: Double?
+    public init(date: Date, mb: Double, items: [String: Double], freeGB: Double? = nil) { self.date = date; self.mb = mb; self.items = items; self.freeGB = freeGB }
 
     /// How much each item grew since the oldest sample of the last `days`. Items that weren't there then are left out,
     /// because a small one may simply not have been written down.

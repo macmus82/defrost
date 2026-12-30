@@ -194,6 +194,7 @@ enum SelfTest {
         check("window list", w.total > 0, "\(w.total) windows in \(Int(w.answerMs)) ms")
         check("displays", !Displays.read().isEmpty, Displays.read().map { "\($0.name) \(String(format: "%.1f", $0.megapixels)) MP\($0.canLower ? ", can go 1x" : "")" }.joined(separator: "; "))
         await speed(check, skip)
+        await disk(check)
         let smooth = SmoothnessTest(); smooth.start(seconds: 3)
         while smooth.running { try? await Task.sleep(for: .milliseconds(200)) }
         check("smoothness test hears every display", smooth.results.count == NSScreen.screens.count && smooth.results.allSatisfy { $0.expected > 60 },
@@ -267,6 +268,77 @@ enum SelfTest {
         let t0 = Date(); await m.refreshHabits()
         if m.habits.usual.isEmpty { skip("learns what's normal for each app", "\(m.habits.days) days recorded so far") }
         else { check("learns what's normal for each app", true, "\(m.habits.usual.count) apps from \(m.habits.days) days in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, \(m.habits.climbs.count) growing") }
+    }
+
+    /// Searches a home folder of its own, half a year from now, and moves two small things to the Trash and back.
+    private static func disk(_ check: (String, Bool, String) -> Void) async {
+        let fm = FileManager.default
+        guard let tmp = CacheDisk.real(fm.temporaryDirectory.path) else { check("throwaway home folder", false, "no temporary folder"); return }
+        let base = tmp + "/defrost-disk-\(getpid())", home = base + "/home"
+        defer { try? fm.removeItem(atPath: base) }
+        func put(_ path: String, _ mb: Int) { try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true); fm.createFile(atPath: path, contents: Data(repeating: 7, count: mb << 20)) }
+        let dmg = home + "/Downloads/Defrost selftest \(getpid()).dmg", big = home + "/Movies/trip.mov"
+        put(dmg, 6); put(big, 501); put(home + "/Library/Big/file.mov", 6); put(home + "/Library/x.dmg", 6); put(home + "/.hidden/y.dmg", 6); put(home + "/Downloads/z.pkg/inside.dmg", 6); put(home + "/Archive/keep.dmg", 6); put(home + "/Downloads/small.dmg", 1)
+        try? fm.createSymbolicLink(atPath: home + "/Downloads/link.dmg", withDestinationPath: home + "/Archive/keep.dmg")
+        let m = Monitor(store: Store(writes: false)); m.diskHome = home; m.diskApps = [home + "/Applications"]
+        let r = await DiskScan.run(home: home, apps: m.diskApps, busy: [], now: Date().addingTimeInterval(200 * 86400)) { _ in }
+        check("finds old installers and big files, and nothing else", Set(r.finds.map(\.path)) == [dmg, big] && r.refused.isEmpty, r.finds.map { "\($0.kind.rawValue) \($0.name)" }.joined(separator: ", "))
+        check("a fresh file isn't old", await DiskScan.run(home: home, apps: [], busy: []) { _ in }.finds.map(\.kind) == [.recent], "")
+        m.diskScan = r; m.diskPicks = Set(r.finds.filter(DiskRescue.startsTicked).map(\.id))
+        check("only the installer starts ticked", m.diskPicked.map(\.path) == [dmg], "")
+        m.requestTrash()
+        check("moving to the Trash asks first", m.pending != nil && fm.fileExists(atPath: dmg), "")
+        m.pending = nil
+        // Someone wrote to the big file in the meantime.
+        if let h = FileHandle(forWritingAtPath: big) { _ = try? h.seekToEnd(); try? h.write(contentsOf: Data([1])); try? h.close() }
+        await m.trash(r.finds)
+        check("moves what's unchanged, leaves the rest", !fm.fileExists(atPath: dmg) && fm.fileExists(atPath: big) && m.trashed.count == 1, m.toast?.message ?? "")
+        if let t = m.trashed.first {
+            m.putBack(t)
+            check("puts it back", fm.fileExists(atPath: dmg) && m.trashed.isEmpty, m.toast?.message ?? "")
+            if !fm.fileExists(atPath: dmg) { print("      left in the Trash: \(t.now.lastPathComponent)") }
+        }
+        // The real apps are only looked at.
+        let t0 = Date(), real = await DiskScan.run(home: base + "/none", apps: DiskScan.appFolders, busy: []) { _ in }
+        check("looks for apps you don't open", true, "\(real.finds.count) in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
+    }
+
+    /// `Defrost --selftest-tabs`: copies Chrome to a temporary folder, opens that copy hidden and with an empty profile, and closes tabs only in there.
+    /// Opening the installed one a second time isn't enough: macOS then passes every question to the first.
+    static func runTabs() async -> Bool {
+        var good = true
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : "  (\(detail))")"); if !ok { good = false } }
+        let fm = FileManager.default
+        let chrome = "com.google.Chrome"
+        guard let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: chrome), let tmp = CacheDisk.real(fm.temporaryDirectory.path) else { print("SKIP  browser tabs  (needs Chrome)"); return true }
+        let base = tmp + "/defrost-tabs-\(getpid())"
+        try? fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+        let app = URL(fileURLWithPath: base + "/Browser.app")
+        do { try fm.copyItem(at: installed, to: app) } catch { check("copies Chrome", false, error.localizedDescription); return false }
+        let pages = ["one", "two", "three"].map { n -> String in let p = base + "/\(n).html"; try? "<title>\(n)</title>\(n)".write(toFile: p, atomically: true, encoding: .utf8); return "file://" + p }
+        let c = NSWorkspace.OpenConfiguration(); c.activates = false; c.hides = true; c.createsNewApplicationInstance = true
+        c.arguments = ["--user-data-dir=\(base)/profile", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", pages[0], pages[1], pages[0], pages[2], pages[1]]
+        guard let own = try? await NSWorkspace.shared.openApplication(at: app, configuration: c) else { check("opens the browser", false); return false }
+        let pid = own.processIdentifier
+        defer { own.forceTerminate(); usleep(700_000); try? fm.removeItem(atPath: base) }
+        var tabs: [BrowserTab] = []
+        for _ in 0..<40 { try? await Task.sleep(for: .milliseconds(500)); if case .tabs(let t) = await TabReader.list(pid, chrome) { tabs = t; if t.filter({ $0.url.hasPrefix("file://" + base) && !$0.title.isEmpty }).count >= 5 { break } } }
+        // Some browsers add a welcome page of their own.
+        let extra = tabs.filter { !$0.url.hasPrefix("file://" + base) }.count
+        check("reads the tabs of the browser it was told to", tabs.count - extra == 5 && tabs.contains(where: \.active) && Set(tabs.map(\.url)).isSuperset(of: pages), "\(tabs.count) tabs, \(extra) of its own")
+        guard tabs.count - extra == 5 else { return false }   // never go on with anyone else's tabs
+        let m = Monitor(store: Store(writes: false)); m.tabTestPID = pid
+        m.tabLog.note(tabs, browser: chrome, at: Date())
+        let spare = m.tabLog.spare(tabs, now: Date())
+        check("finds the two copies", spare.count == 2 && spare.allSatisfy { $0.why == .copy && $0.tab.url.hasPrefix("file://" + base) })
+        guard good else { return false }
+        var changed = spare[0].tab; changed.url = pages[2] + "?changed"
+        await TabReader.close([changed] + tabs.filter(\.active), pid, chrome); try? await Task.sleep(for: .seconds(1))
+        if case .tabs(let t) = await TabReader.list(pid, chrome) { check("leaves the tab in view, and one that changed", t.count == tabs.count, "\(t.count) left") }
+        await m.closeTabs(spare.map(\.tab))
+        if case .tabs(let t) = await TabReader.list(pid, chrome) { check("closes the copies and keeps one of each", t.count == tabs.count - 2 && Set(t.map(\.url)).isSuperset(of: pages), m.toast?.message ?? "") } else { check("still answers", false) }
+        check("remembers what it closed", m.closedTabs.count == 2)
+        return good
     }
 
     /// Clears caches in a folder of its own. The real ones are only measured.
@@ -383,13 +455,16 @@ enum Snapshots {
         let live = Monitor(store: Store(writes: false))
         live.viewers = 1
         live.start()
+        let t0 = Date(); live.scanDisk()
         await live.measureCaches()
-        try? await Task.sleep(for: .seconds(14))
+        await live.diskTask?.value
+        print("disk searched, with caches, in \(Int(Date().timeIntervalSince(t0))) s")
+        try? await Task.sleep(for: .seconds(max(0, 14 - Date().timeIntervalSince(t0))))
         await live.runCheckup()
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 400, height: 0), folder.appending(path: "panel-live.png"), dark: true)
         for p in Page.allCases {
             live.page = p
-            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: p == .caches ? 3600 : [.overview, .stage, .apps, .checkup, .speed].contains(p) ? 1700 : 760),
+            await save(PageView(page: p).background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: p == .caches ? 3600 : [.overview, .stage, .apps, .checkup, .speed, .tabs, .disk].contains(p) ? 1700 : 760),
                        folder.appending(path: "page-\(p.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")).png"), dark: true)
         }
         let busiest = Set(live.weighing.prefix(2).map(\.id))
@@ -415,7 +490,8 @@ enum Snapshots {
         let two = twoWeeks()
         await save(PageView(page: .week).environment(\.sampleHistory, two).background(Color(nsColor: .windowBackgroundColor)).environment(stallDay()), CGSize(width: 820, height: 760), folder.appending(path: "page-week-sample.png"), dark: true)
         await save(ScrollView { TimelinePage(search: "stalled wind").padding(20) }.background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: 700), folder.appending(path: "page-timeline-search.png"), dark: true)
-        await save(PageView(page: .speed).background(Color(nsColor: .windowBackgroundColor)).environment(speedDay()), CGSize(width: 820, height: 1130), folder.appending(path: "page-speed-sample.png"), dark: true)
+        await save(PageView(page: .speed).background(Color(nsColor: .windowBackgroundColor)).environment(speedDay()), CGSize(width: 820, height: 1230), folder.appending(path: "page-speed-sample.png"), dark: true)
+        for p in [Page.tabs, .disk] { await save(PageView(page: p).environment(\.cachesAreSample, true).background(Color(nsColor: .windowBackgroundColor)).environment(rescueDay()), CGSize(width: 820, height: p == .tabs ? 520 : 760), folder.appending(path: p == .tabs ? "page-tabs-sample.png" : "page-disk-sample.png"), dark: true) }
         let summary = WeekSummary(two, switches: [], cores: 16, at: Date())
         await save(BannerView(severity: .ok, title: "Your week: \(summary.headline.lowercased())", detail: summary.line, fix: .showWeek, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample-week.png"), dark: true)
         let stalling = stallDay()
@@ -462,6 +538,29 @@ enum Snapshots {
             let part = Double(i) / 56
             return CacheSample(date: now.addingTimeInterval(Double(i - 56) * 6 * 3600), mb: total * (0.62 + 0.38 * part), items: ["Web Browser": 2150 * (0.4 + 0.6 * part), "uv (Python packages)": 9800 * (0.7 + 0.3 * part)])
         })
+        return m
+    }
+
+    /// Invented tabs and files.
+    private static func rescueDay() -> Monitor {
+        let m = Monitor(store: Store(writes: false)), now = Date(), b = "com.google.Chrome"
+        func ago(_ days: Double) -> Date { now.addingTimeInterval(-days * 86400 - 60) }
+        var r = Reading(date: now); r.cores = 16; r.diskFreeGB = 41; r.diskTotalGB = 494
+        m.settings = Settings(); m.settings.watchTabs = true
+        m.loadSample(reading: r, live: [r], procs: [], table: [:], apps: [], findings: [], issues: [], held: [], events: [])
+        m.loadSample(caches: [], samples: (0...40).map { CacheSample(date: ago(Double(40 - $0) / 4), mb: 9000, items: [:], freeGB: 41 + 2.4 * Double(40 - $0) / 4) })
+        let pages: [(String, String, Double)] = [("Cheap flights to Lisbon", "https://flights.example/lisbon", 12), ("Pasta recipes", "https://cooking.example/pasta", 9), ("Quarterly report, draft", "https://docs.example/q", 5), ("Weather", "https://weather.example", 0.2), ("Weather", "https://weather.example", 0.2), ("Inbox", "https://mail.example", 0)]
+        let tabs = pages.enumerated().map { i, p in BrowserTab(browser: b, window: "1", tab: "\(i)", index: i + 1, url: p.1, title: p.0, active: p.2 == 0) }
+        m.browsers = [BrowserState(id: b, name: "Web Browser", status: .ok, tabs: tabs), BrowserState(id: "org.mozilla.firefox", name: "Other Browser", status: .unsupported)]
+        m.tabLog = TabLog(since: ago(14)); for (t, p) in zip(tabs, pages) { m.tabLog.last[t.key] = ago(p.2) }
+        m.tabPicks = Set(m.spareTabs.map(\.id).filter { !$0.contains("docs") })
+        m.closedTabs = [BrowserTab(browser: b, window: "1", tab: "9", index: 9, url: "https://news.example", title: "Morning news", active: false)]
+        let h = NSHomeDirectory()
+        func f(_ p: String, _ k: DiskKind, _ gb: Double, _ days: Double, _ note: String? = nil) -> DiskFind { DiskFind(path: (k == .app ? "/Applications/" : h + "/") + p, kind: k, mb: gb * 1024, used: ago(days), note: note, changed: now) }
+        m.diskScan = DiskScan.Result(finds: [f("Downloads/Photo Studio 12.dmg", .installer, 2.3, 71), f("Downloads/Printer Driver.pkg", .installer, 0.4, 210), f("Movies/Holiday 2024 raw.mov", .big, 38.2, 402), f("Documents/Old laptop.zip", .big, 21.7, 655, "In iCloud, so it goes from your other devices too."),
+                                             f("Puzzle Game.app", .app, 6.1, 320), f("Movies/Interview.mov", .recent, 12.4, 6)], refused: [],
+                                     places: [.init(name: "iPhone and iPad backups", path: "/x", mb: 31_000, note: "Delete old ones in the Finder, with the device connected, under Manage Backups.")])
+        m.diskPicks = Set(m.diskScan!.finds.filter { $0.kind == .installer || $0.name.hasPrefix("Holiday") }.map(\.id))
         return m
     }
 

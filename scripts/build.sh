@@ -21,11 +21,15 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Defrost</string>
   <key>CFBundleIconFile</key><string>Defrost</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>2.7</string>
-  <key>CFBundleVersion</key><string>11</string>
+  <key>CFBundleShortVersionString</key><string>2.8</string>
+  <key>CFBundleVersion</key><string>12</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Defrost lists the tabs of this browser and closes the ones you tick.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Defrost looks for old installers and big files you no longer use.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Defrost looks for big files you no longer use.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Defrost looks for old installers and big files you no longer use.</string>
 </dict></plist>
 PLIST
 # Signed for the Mac that builds it. There is no developer certificate, so a copy sent to another Mac is blocked there.

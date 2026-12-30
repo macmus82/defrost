@@ -90,6 +90,14 @@ extension Monitor {
             let name = appName(id)
             add(.windows, id, "\(w.count) \(name) window\(w.count == 1 ? "" : "s") not used for 3 days", "Every open window is something more to keep in memory and draw.", [.closeWindows(key: id, name: name)])
         }
+        let spare = spareTabs
+        for b in browsers {
+            let mine = spare.filter { $0.tab.browser == b.id }, copies = mine.filter { $0.why == .copy }.count, old = mine.count - copies
+            guard old >= 5 || copies >= 3 else { continue }
+            let what = [old > 0 ? "\(old) you haven't looked at for 3 days" : nil, copies > 0 ? "\(copies) that \(copies == 1 ? "is" : "are") open twice" : nil].compactMap { $0 }.joined(separator: " and ")
+            add(.tabs, b.id, "\(mine.count) \(b.name) tabs could go", "Of \(b.tabs.count) tabs, \(what).", [.showTabs])
+        }
+        if let d = diskDays, d <= 14 { add(.disk, "full", "The disk is filling up", "At this pace it's nearly full in about \(max(1, Int(d.rounded()))) day\(d.rounded() <= 1 ? "" : "s"). A full disk slows everything down.", [.showDisk, .showCaches]) }
         if let s = startup.first(where: { $0.heavy && $0.job != nil }), let j = s.job { add(.startup, j, "\(s.name) runs from the moment you log in", "\(s.cost). Turn it off if you don't need it.", [.turnOffJob(label: j, name: s.name)]) }
         if out != suggestions { suggestions = out }
         if demand.ahead, !issues.contains(where: { $0.id == "load" }), !settings.autoDefrost || settings.quiet.contains(now) || !settings.autoCalm, !calmCandidates().isEmpty {
@@ -194,7 +202,7 @@ extension Monitor {
 }
 
 enum SpeedKind: String, CaseIterable, Identifiable {
-    case memory, unusual, forgotten, leftover, windows, startup
+    case memory, unusual, forgotten, leftover, windows, tabs, disk, startup
     var id: String { rawValue }
 }
 
@@ -270,6 +278,8 @@ struct SpeedPage: View {
             ("chart.line.uptrend.xyaxis", "Apps that take more than they usually do", has.contains(SpeedKind.unusual.rawValue) ? "See above." : m.learned == nil ? "Learning…" : m.habits.days < Habits.enoughDays ? "Still learning what's normal: \(m.habits.days) of \(Habits.enoughDays) days." : say(.unusual, "None right now. Knows what's normal for \(m.habits.usual.count) apps.")),
             ("moon.zzz", "Apps you left open and don't use", say(.forgotten, wait ?? "None right now.")),
             ("macwindow.on.rectangle", "Windows you haven't used for 3 days", say(.windows, wait ?? "None right now.")),
+            ("rectangle.stack", "Browser tabs open twice or unused for 3 days", !m.settings.watchTabs ? "Off. Turn it on under Browser tabs." : say(.tabs, m.spareTabs.isEmpty ? "None right now." : "\(m.spareTabs.count) so far, not enough to matter.")),
+            ("internaldrive", "A disk that is filling up", say(.disk, m.cacheSamples.filter { $0.freeGB != nil }.count < 8 ? "Needs a few days of numbers first." : "Not at the moment.")),
             ("shippingbox", "Helpers left behind by closed or deleted apps", say(.leftover, "None right now.")),
         ]
     }

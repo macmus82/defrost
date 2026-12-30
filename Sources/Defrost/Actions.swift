@@ -39,6 +39,8 @@ extension Fix {
         case .stopLeftover: FixInfo(title: "Stop it", symbol: "stop.circle", warning: "")
         case .closeWindows: FixInfo(title: "Close them", symbol: "macwindow.badge.minus", warning: "")
         case .showCaches: FixInfo(title: "See caches", symbol: "archivebox", opensPage: true)
+        case .showTabs: FixInfo(title: "See tabs", symbol: "rectangle.stack", opensPage: true)
+        case .showDisk: FixInfo(title: "Find space", symbol: "internaldrive", opensPage: true)
         case .showStorage: FixInfo(title: "Open Storage settings", symbol: "internaldrive", opensPage: true)
         case .setRate48(_, let name): FixInfo(title: "Set \(name) to 48 kHz", symbol: "waveform.path", warning: "Anything using \(name) may click or pause for a moment.")
         case .showProcesses: FixInfo(title: "See processes", symbol: "list.bullet", opensPage: true)

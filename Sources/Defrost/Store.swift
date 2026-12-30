@@ -43,6 +43,8 @@ struct Settings: Codable, Equatable {
     var keepCaches: Set<String> = []
     var quiet = QuietHours()
     var hiddenTips: Set<String> = []
+    /// Ask browsers for their tabs. Off until you say so, because macOS asks for permission.
+    var watchTabs = false
     /// Apps never touched automatically or by the Defrost button.
     var protected: Set<String> = []
     /// Apps you don't want to hear about.
@@ -69,6 +71,7 @@ struct Settings: Codable, Equatable {
             autoDefrost = autoRestartArk || autoCalm
             if !autoDefrost { autoRestartArk = true; autoCalm = true }
         }
+        watchTabs = get(.watchTabs, false)
         loginDeclined = get(.loginDeclined, false)
         weekly = get(.weekly, true); lastWeekly = try? c.decode(Date.self, forKey: .lastWeekly)
         settled = (try? c.decode([String: Date].self, forKey: .settled)) ?? [:]
@@ -120,6 +123,9 @@ final class Store: @unchecked Sendable {
 
     func loadUsage() -> UsageLog? { load(UsageLog.self, "use.json") }
     func saveUsage(_ u: UsageLog) { save(u, "use.json") }
+    func loadTabs() -> TabLog? { load(TabLog.self, "tabs.json") }
+    func saveTabs(_ t: TabLog) { save(t, "tabs.json") }
+    func forgetTabs() { guard writes else { return }; queue.async { try? FileManager.default.removeItem(at: Self.folder.appending(path: "tabs.json")) } }
 
     /// Defrost's own app minutes, a day at a time so that memory stays low.
     func ownAppMinutes(days: Int) async -> [AppMinute] {

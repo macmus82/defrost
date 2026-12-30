@@ -47,6 +47,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
   - **Forgotten apps and windows:** what you haven't used for 3 days but is still open.
   - **Leftovers:** helpers that keep running after their app was closed or deleted.
   - **Startup:** what starts with your Mac and what it has cost since then.
+- **Close browser tabs you don't need:** the ones open twice, and the ones you haven't looked at for 3 days. You tick which, and can open them again. Works with Safari, Chrome, Edge, Brave, Vivaldi, Opera and Comet, once you switch it on.
+- **Find disk space:** old installers, big files you haven't used for 3 months and apps you haven't opened for 6. It looks only when you ask, and what you tick goes to the Trash, with a button to put it back. It also warns when the disk is filling up.
 - **Act before an overload:** when a lot starts at once, it can slow heavy background jobs a minute or more before the usual warning. That's part of automatic defrost.
 - **Sum up your week:** screen stalls, time overloaded, audio trouble and stage switches next to the week before, and which apps worked the hardest. A short note comes once a week, and you can turn it off.
 - **Search what happened:** the timeline keeps up to 90 days of problems, fixes and changes.
@@ -64,6 +66,10 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 
 ![Speed up page: suggestions with a button each, what Defrost looks for, and what starts with your Mac](docs/page-speed-sample.png)
 
+![Disk space page: old installers, big files and apps with a tick box each](docs/page-disk-sample.png)
+
+![Browser tabs page: tabs that are open twice or unused, with a tick box each](docs/page-tabs-sample.png)
+
 ![Your week page: this week next to the week before, and the apps that worked the hardest](docs/page-week-sample.png)
 
 ![Caches page: a chart of the total size, then each app and tool with its size and a tick box](docs/page-caches-sample.png)
@@ -75,9 +81,17 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - Stop an app by force, unless you agreed to it. When a forced restart was agreed to because the app was stuck, Defrost checks again first, and asks politely if the app has recovered.
 - Clear a cache that is in use. That's checked again right before. It clears caches by itself only if you switched that on, and never ones it doesn't recognize or ones you set to “Only clear by hand”.
 - Touch logins, cookies, website data or macOS's own caches. Folders it doesn't recognize, downloaded AI models and test browsers never start ticked.
+- Delete files. Apart from caches, things only go to the Trash, after you ticked them, and only if they haven't changed since they were found. Big files and apps never start ticked, and hidden files and the Library are left out.
+- Close the tab you're looking at. Each tab is checked again right before, and stays if it shows another page by then.
 - Ask for your password by itself. Only restarting macOS audio and clearing file copies from memory need it, and macOS shows the password window.
 
-Closing unused windows is the only thing that needs a permission: **Accessibility**, in System Settings. Defrost asks when you first use it, and uses it only to list an app's windows and press their close button. If you build Defrost again, macOS may want you to allow it once more.
+Three things need a permission, and macOS asks when you first use them:
+
+- **Closing unused windows:** Accessibility. Used only to list an app's windows and press their close button.
+- **Browser tabs:** Automation, once for each browser. Used only to list tabs and close the ones you ticked.
+- **Finding disk space:** access to Downloads, Documents and the Desktop.
+
+If you build Defrost again, macOS may want you to allow them once more.
 
 These rules live in [`Policy.swift`](Sources/DefrostCore/Policy.swift) and are covered by tests.
 
@@ -107,11 +121,13 @@ There is no download, because the app isn't signed with an Apple developer certi
 - **Caches of macOS and of sandboxed apps aren't counted.** Sandboxed apps include most from the App Store. Looking into those folders makes macOS ask for permission, and Defrost doesn't need it.
 - **Which apps open at login can only be changed in System Settings.** Defrost can switch off background jobs, but not those.
 - **Unused means not in front.** An app that works for you in the background, such as a music player, can be suggested too. Hide it with the ×.
+- **Browsers tell only so much.** Pinned tabs, and tabs playing sound, can't be told apart from others. A tab you look at for less than a minute can count as unused. Safari doesn't say which windows are private. Closing tabs was tested in Chrome; in Safari only finding them was. Firefox and Arc aren't supported.
+- **Moving files to the Trash frees nothing yet.** The space is free once you empty it.
 - **A few readings use undocumented macOS features**, such as the "not responding" check. A macOS update can break them.
 
 ## Privacy
 
-Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, sizes of caches, when each app and window was last in front, and what it did. Windows are noted by number only. It never records window titles or contents. **Look through those files before you share them**, because app names and paths can say a lot about you.
+Defrost stores its settings and history in `~/Library/Application Support/Defrost`: names and paths of apps, their numbers per minute, sizes of caches, when each app and window was last in front, and what it did. Windows are noted by number only. It never records window titles or contents. If you switch on browser tabs, it keeps a fingerprint of each address and when you last saw it, not the address. Someone who has the file could still check whether a certain address is in it. Tabs you closed can be opened again until Defrost quits, and are never written to disk. **Look through those files before you share them**, because app names and paths can say a lot about you.
 
 ## Works with FreezeWatch
 
@@ -123,6 +139,7 @@ Defrost stores its settings and history in `~/Library/Application Support/Defros
 swift test                                                       # parsing, grouping, caches, warning rules, weekly summary, safety policy
 scripts/build.sh                                                 # builds build/Defrost.app
 build/Defrost.app/Contents/MacOS/Defrost --selftest              # tries every control on throwaway processes
+build/Defrost.app/Contents/MacOS/Defrost --selftest-tabs         # closes tabs in a throwaway copy of Chrome
 build/Defrost.app/Contents/MacOS/Defrost --snapshot <folder>     # draws every screen to image files
 build/Defrost.app/Contents/MacOS/Defrost --restart-screenshots   # the same as the button
 open -n build/Defrost.app --args --measure <file>                # measures caches; stops at a folder if macOS asks for permission

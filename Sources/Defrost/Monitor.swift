@@ -3,13 +3,15 @@ import DefrostCore
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview = "Overview", speed = "Speed up", week = "Your week", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
+    case overview = "Overview", speed = "Speed up", tabs = "Browser tabs", disk = "Disk space", week = "Your week", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
     case audio = "Audio", stage = "Stage Manager", displays = "Displays", timeline = "Timeline", settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .overview: "gauge.with.dots.needle.33percent"
         case .speed: "hare"
+        case .tabs: "rectangle.stack"
+        case .disk: "internaldrive"
         case .week: "calendar"
         case .apps: "square.grid.2x2"
         case .checkup: "stethoscope"
@@ -95,6 +97,27 @@ final class Monitor {
     @ObservationIgnored var usageLog: UsageLog
     @ObservationIgnored var usageSaved = Date()
     @ObservationIgnored private(set) var demand = DemandTracker()
+    // Browser tabs; see BrowserTabs.swift
+    var browsers: [BrowserState] = []
+    var tabPicks: Set<String> = []
+    var closedTabs: [BrowserTab] = []
+    var askingTabs = false
+    var closingTabs = false
+    var tabLog: TabLog
+    @ObservationIgnored var knownSpares: Set<String> = []
+    /// The self-test talks to a browser of its own.
+    @ObservationIgnored var tabTestPID: Int32?
+    // Disk space; see DiskSpace.swift
+    var diskScan: DiskScan.Result?
+    var diskAt: Date?
+    var diskStep: String?
+    var diskPicks: Set<String> = []
+    var trashed: [Trashed] = []
+    var trashing = false
+    @ObservationIgnored var diskTask: Task<Void, Never>?
+    @ObservationIgnored var diskHome = NSHomeDirectory()
+    @ObservationIgnored var diskApps = DiskScan.appFolders
+    var diskDays: Double? { DiskForecast.daysLeft(cacheSamples, now: Date()) }
     private(set) var audio = AudioState()
     private(set) var displays: [DisplayInfo] = []
     private(set) var switches: [StageSwitch] = []
@@ -171,6 +194,7 @@ final class Monitor {
         switches = store.loadSwitches()
         cacheSamples = store.loadCacheSamples()
         usageLog = UsageLog.resume(store.loadUsage(), now: Date())
+        tabLog = TabLog.resume(store.loadTabs(), now: Date())
         held = store.loadHeld().filter { executablePath($0.pid) == $0.path }
     }
 
@@ -225,6 +249,13 @@ final class Monitor {
                 }
             },
             Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    await self.refreshTabs()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            },
+            Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
                 while !Task.isCancelled {
                     guard let self else { return }
@@ -253,7 +284,7 @@ final class Monitor {
     }
 
     func stop() {
-        tasks.forEach { $0.cancel() }; following?.cancel()
+        tasks.forEach { $0.cancel() }; following?.cancel(); diskTask?.cancel()
         // What is still going on hasn't ended, but its story ends here.
         for e in episodes.closeAll() { log(.cleared, "Last seen: \(e.title)", e.text + " Then Defrost was closed.", at: e.to) }
         // Nothing may stay frozen with no app left to unfreeze it.
@@ -557,6 +588,8 @@ final class Monitor {
         case .showCaches: openDashboard?(.caches)
         case .showWeek: openDashboard?(.week)
         case .showSpeed: openDashboard?(.speed)
+        case .showTabs: openDashboard?(.tabs)
+        case .showDisk: openDashboard?(.disk)
         case .quitApp(let key, _): if let a = app(key) { quit(a, force: false) }
         case .stopLeftover(let key, let name): stopLeftover(key, name)
         case .closeWindows(let key, let name): closeOldWindows(key, name)
@@ -621,7 +654,7 @@ final class Monitor {
                 let got = await AudioProbe.setRate(uid: uid, to: 48_000)
                 r = got == 48_000 ? ActionResult(ok: true, message: "\(name) now runs at 48 kHz.")
                     : ActionResult(ok: false, message: "\(name) didn't accept 48 kHz. Change it in Loopback instead.")
-            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches, .showWeek, .showSpeed, .quitApp, .stopLeftover, .closeWindows: r = ActionResult(ok: true, message: "")
+            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches, .showWeek, .showSpeed, .showTabs, .showDisk, .quitApp, .stopLeftover, .closeWindows: r = ActionResult(ok: true, message: "")
             }
             busy.remove(fix)
             finish(fix.info.title, r)
@@ -956,7 +989,7 @@ final class Monitor {
         add("reports", often.isEmpty ? .ok : .tip, often.isEmpty ? "No app keeps getting into trouble" : "\(often.count) program\(often.count == 1 ? "" : "s") keep\(often.count == 1 ? "s" : "") getting into trouble",
             often.isEmpty ? "macOS filed no more than two reports about any program in the last 7 days." : "macOS filed at least three reports about each in the last 7 days. The list is below.")
 
-        if let free = r.diskFreeGB { let low = free < max(20, r.diskTotalGB * 0.08); add("disk", low ? .warning : .ok, low ? "The disk is getting full" : "Enough disk space", "\(Int(free)) of \(Int(r.diskTotalGB)) GB is free.", low ? [.showCaches, .showStorage] : []) }
+        if let free = r.diskFreeGB { let low = free < max(20, r.diskTotalGB * 0.08); add("disk", low ? .warning : .ok, low ? "The disk is getting full" : "Enough disk space", "\(Int(free)) of \(Int(r.diskTotalGB)) GB is free.", low ? [.showDisk, .showCaches, .showStorage] : []) }
         if cachesAt != nil { let mb = cacheTotal, much = mb > 20 * 1024; add("caches", much ? .tip : .ok, much ? "Caches take up a lot of space" : "Caches are a normal size", "\(CulpritEngine.gb(mb)) in all." + (much ? " Apps make them again when needed, so clearing them frees space for a while. It doesn't make a Mac with a free disk faster." : ""), much ? [.showCaches] : []) }
         let up = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 / 86400
         add("uptime", up > 14 ? .tip : .ok, up > 14 ? "Not restarted for \(Int(up)) days" : "Restarted recently", up > 14 ? "Small leaks in macOS and in apps add up. A restart clears them all at once." : "The Mac has been on for \(up < 2 ? "\(Int(up * 24)) hours" : "\(Int(up)) days").")
@@ -1002,7 +1035,7 @@ final class Monitor {
     func recheckCaches() async { let r = await CacheDisk.running(); if clearing == nil { caches = CacheDisk.mark(caches, r) } }
 
     private func noteCacheSizes() {
-        let s = CacheSample(date: Date(), mb: cacheTotal.rounded(), items: Dictionary(caches.filter { $0.mb >= 10 }.map { ($0.id, $0.mb.rounded()) }, uniquingKeysWith: { a, _ in a }))
+        let s = CacheSample(date: Date(), mb: cacheTotal.rounded(), items: Dictionary(caches.filter { $0.mb >= 10 }.map { ($0.id, $0.mb.rounded()) }, uniquingKeysWith: { a, _ in a }), freeGB: reading?.diskFreeGB)
         cacheSamples.append(s)
         store.append(s, to: "caches.jsonl")
     }

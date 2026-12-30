@@ -13,17 +13,20 @@ enum Shell {
     private static let queue = DispatchQueue(label: "defrost.shell", qos: .utility, attributes: .concurrent)
 
     /// Runs a program and waits for it off the main thread. It is stopped if it takes longer than `timeout`.
-    static func run(_ path: String, _ args: [String], timeout: TimeInterval = 15) async -> Output {
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval = 15, input: String? = nil) async -> Output {
         await withCheckedContinuation { done in
             queue.async {
                 let p = Process(), out = Pipe(), err = Pipe()
                 p.executableURL = URL(fileURLWithPath: path)
                 p.arguments = args
                 p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
+                let into = input.map { _ in Pipe() }
+                if let into { p.standardInput = into }
                 do { try p.run() } catch {
                     done.resume(returning: Output(code: 127, out: "", err: error.localizedDescription, pid: 0, timedOut: false)); return
                 }
                 let pid = p.processIdentifier
+                if let into, let input { DispatchQueue.global().async { try? into.fileHandleForWriting.write(contentsOf: Data(input.utf8)); try? into.fileHandleForWriting.close() } }
                 let late = Flag()
                 let timer = DispatchWorkItem { if p.isRunning { late.set(); p.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
