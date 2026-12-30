@@ -51,6 +51,9 @@ struct Settings: Codable, Equatable {
     var calm: Set<String> = []
     /// You said no to opening at login, so it isn't asked again.
     var loginDeclined = false
+    /// One summary a week, and when the last one was shown.
+    var weekly = true
+    var lastWeekly: Date?
     /// When you last decided what to do about a repeat offender, by app id. In the far future: leave it alone for good.
     var settled: [String: Date] = [:]
 
@@ -67,6 +70,7 @@ struct Settings: Codable, Equatable {
             if !autoDefrost { autoRestartArk = true; autoCalm = true }
         }
         loginDeclined = get(.loginDeclined, false)
+        weekly = get(.weekly, true); lastWeekly = try? c.decode(Date.self, forKey: .lastWeekly)
         settled = (try? c.decode([String: Date].self, forKey: .settled)) ?? [:]
         clearCaches = get(.clearCaches, false); clearMemory = get(.clearMemory, false)
         cacheLimitGB = max(1, (try? c.decode(Int.self, forKey: .cacheLimitGB)) ?? 10)
@@ -79,7 +83,7 @@ struct Settings: Codable, Equatable {
 struct MinuteRecord: Codable, Sendable {
     var date: Date
     var load: Double, ws: Double, coreaudiod: Double, ark: Double, gpu: Double, swapMB: Double
-    var fences: Double, windows: Int, answerMs: Double, ownCPU: Double
+    var fences: Double, windows: Int, answerMs: Double, ownCPU: Double?   // the first versions didn't record their own cost
 }
 
 final class Store: @unchecked Sendable {
@@ -205,10 +209,29 @@ final class Store: @unchecked Sendable {
         return d.split(separator: 10).compactMap { try? dec.decode(type, from: $0) }
     }
 
-    func loadEvents() -> [TimelineEvent] { Array(lines(TimelineEvent.self, Self.folder.appending(path: "events.jsonl")).sorted { $0.date < $1.date }.suffix(500)) }
+    func loadEvents() -> [TimelineEvent] { Array(lines(TimelineEvent.self, Self.folder.appending(path: "events.jsonl")).sorted { $0.date < $1.date }.filter { $0.date > Date().addingTimeInterval(-Self.eventDays * 86400) }.suffix(Self.eventLimit)) }
+    static let eventDays = 90.0, eventLimit = 5000
 
-    /// History before Defrost existed comes from FreezeWatch's logs.
-    func vitals(since: Date) async -> [Vitals] {
+    /// Minute by minute, from Defrost's own records. FreezeWatch's logs, if there are any, fill in the time before and between.
+    func vitals(since: Date) async -> (all: [Vitals], usedOther: Bool) {
+        async let own = ownMinutes(since: since)
+        async let other = freezeWatchVitals(since: since)
+        return History.merge(own: await own, other: await other)
+    }
+
+    private func ownMinutes(since: Date) async -> [Vitals] {
+        await Task.detached(priority: .utility) {
+            var out: [Vitals] = [], d = since
+            while d <= Date().addingTimeInterval(86400) {
+                out += self.lines(MinuteRecord.self, Self.folder.appending(path: "minutes-\(Self.day.string(from: d)).jsonl")).filter { $0.date >= since }
+                    .map { Vitals(date: $0.date, load1: $0.load, windowServer: $0.ws, coreaudiod: $0.coreaudiod, fences: $0.fences) }
+                d = Calendar.current.date(byAdding: .day, value: 1, to: d)!
+            }
+            return out
+        }.value
+    }
+
+    func freezeWatchVitals(since: Date) async -> [Vitals] {
         await Task.detached(priority: .utility) {
             var out: [Vitals] = [], d = since
             let cal = Calendar.current
@@ -223,7 +246,7 @@ final class Store: @unchecked Sendable {
         }.value
     }
 
-    /// Keeps 30 days of minute records and the last 500 timeline entries.
+    /// Keeps 30 days of minute records and 90 days of the timeline.
     func tidy(events: [TimelineEvent]) {
         guard writes else { return }
         queue.async {
@@ -233,7 +256,8 @@ final class Store: @unchecked Sendable {
                 if let m = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, m < cutoff { try? fm.removeItem(at: f) }
             }
             let enc = JSONEncoder(), url = Self.folder.appending(path: "events.jsonl")
-            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 1_000_000 {
+            // Rewritten only when something in it is too old, or there's too much of it.
+            if let d = try? Data(contentsOf: url), d.split(separator: 10).count > events.count + 50 {
                 try? events.compactMap { try? enc.encode($0) }.map { $0 + [10] }.reduce(Data(), +).write(to: url, options: .atomic)
             }
         }

@@ -33,6 +33,14 @@ final class Alerts {
         show(.tip, "I wasn't watching for a while", gap, fix: offerLogin ? .openAtLogin : nil, seconds: 25)
     }
 
+    /// False when this isn't a good moment, so it's tried again a minute later.
+    func post(week w: WeekSummary) -> Bool {
+        guard monitor.viewers == 0, window == nil else { return false }
+        guard w.now.minutes >= WeekSummary.enough else { return true }
+        show(.ok, "Your week: \(w.headline.prefix(1).lowercased() + w.headline.dropFirst())", w.line, fix: .showWeek, seconds: 15)
+        return true
+    }
+
     private func show(_ severity: Severity, _ title: String, _ detail: String, fix: Fix?, seconds: Double) {
         close()
         let view = BannerView(severity: severity, title: title, detail: detail, fix: fix) { [weak self] in

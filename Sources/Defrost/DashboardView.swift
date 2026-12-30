@@ -28,6 +28,7 @@ struct PageView: View {
             Group {
                 switch page {
                 case .overview: OverviewPage()
+                case .week: WeekPage()
                 case .apps: AppsPage()
                 case .checkup: CheckupPage()
                 case .processes: ProcessesPage()
@@ -51,6 +52,8 @@ private struct OverviewPage: View {
     @Environment(Monitor.self) private var monitor
     @State private var range = Range.hour
     @State private var past: [Vitals] = []
+    @State private var source = ""
+    @Environment(\.sampleHistory) private var sample
 
     enum Range: String, CaseIterable, Identifiable {
         case hour = "1 hour", day = "24 hours", weeks = "14 days"
@@ -79,7 +82,7 @@ private struct OverviewPage: View {
             HStack {
                 Picker("Time range", selection: $range) { ForEach(Range.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
-                Text("\(range.caption), from FreezeWatch's logs").font(.caption).foregroundStyle(.secondary)
+                Text("\(range.caption)\(source)").font(.caption).foregroundStyle(.secondary)
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
                 MetricChart(title: "Load", unit: "", points: series(\.load1), limit: 2.5 * Double(monitor.reading?.cores ?? 16), domain: domain, gap: range.gap)
@@ -91,8 +94,10 @@ private struct OverviewPage: View {
         }
         .task(id: range) {
             while !Task.isCancelled {
-                past = await monitor.store.vitals(since: Date().addingTimeInterval(-range.seconds))
-                try? await Task.sleep(for: .seconds(60))
+                if let sample { past = sample; return }
+                let v = await monitor.store.vitals(since: Date().addingTimeInterval(-range.seconds))
+                past = v.all; source = v.usedOther ? ". Gaps filled from FreezeWatch's logs" : ""
+                try? await Task.sleep(for: .seconds(range == .weeks ? 300 : 60))
             }
         }
     }
@@ -330,23 +335,34 @@ private struct DisplaysPage: View {
 
 // MARK: Timeline
 
-private struct TimelinePage: View {
+struct TimelinePage: View {
     @Environment(Monitor.self) private var monitor
-    @State private var problemsOnly = false
+    @State private var show = Show.all
+    @State private var search = ""
+    @State private var limit = 200
+
+    enum Show: String, CaseIterable, Identifiable {
+        case all = "Everything", problems = "Problems", fixes = "Fixes"
+        var id: String { rawValue }
+        func has(_ k: TimelineEvent.Kind) -> Bool { switch self { case .all: true; case .problems: k == .problem; case .fixes: k == .action } }
+    }
+    init(search: String = "") { _search = State(initialValue: search) }
 
     var body: some View {
-        let shown = monitor.events.reversed().filter { !problemsOnly || $0.kind == .problem }
+        let found = monitor.events.reversed().filter { show.has($0.kind) && History.matches($0.title + " " + $0.detail, search) }, shown = found.prefix(limit)
         let days = Dictionary(grouping: shown) { Calendar.current.startOfDay(for: $0.date) }.sorted { $0.key > $1.key }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Toggle("Problems only", isOn: $problemsOnly)
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
+                Picker("Show", selection: $show) { ForEach(Show.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
                 if Monitor.canMarkLag {
                     Button("Mark lag now") { monitor.markLag() }
                     Button("Open FreezeWatch folder") { NSWorkspace.shared.open(Store.freezeWatch) }
                 }
             }
-            if shown.isEmpty { Text("Nothing yet. Problems, fixes and audio restarts show up here as they happen.").foregroundStyle(.secondary).padding(.vertical, 30) }
+            if !search.isEmpty, !found.isEmpty { Text("\(found.count.formatted()) found, the oldest from \(found.last!.date.formatted(.dateTime.month().day())).").font(.callout).foregroundStyle(.secondary) }
+            if shown.isEmpty { Text(monitor.events.isEmpty ? "Nothing yet. Problems, fixes and audio restarts show up here as they happen." : "Nothing matches.").foregroundStyle(.secondary).padding(.vertical, 30) }
             ForEach(days, id: \.key) { day, list in
                 Text(day.formatted(.dateTime.weekday(.wide).month().day())).font(.headline)
                 Card(padding: 8) {
@@ -364,7 +380,9 @@ private struct TimelinePage: View {
                     }
                 }
             }
+            if found.count > limit { Button("Show \(min(300, found.count - limit)) more") { limit += 300 } }
         }
+        .onChange(of: search) { limit = 200 }
     }
 
     @ViewBuilder private func icon(_ k: TimelineEvent.Kind) -> some View {
@@ -375,6 +393,87 @@ private struct TimelinePage: View {
         case .note: Image(systemName: "flag").foregroundStyle(.secondary).accessibilityLabel("Note")
         }
     }
+}
+
+// MARK: Your week
+
+private struct WeekPage: View {
+    @Environment(Monitor.self) private var monitor
+    @Environment(\.sampleHistory) private var sample
+    @State private var week: WeekSummary?
+    @State private var busiest: [Suspect] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let w = week {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(w.headline).font(.title2.weight(.semibold))
+                    Text("The last 7 days, \(WeekSummary.words(minutes: w.now.minutes)) on record." + (w.comparable ? " The 7 days before had \(WeekSummary.words(minutes: w.before.minutes))." : " It takes two weeks with 10 hours each to compare them.")).font(.callout).foregroundStyle(.secondary)
+                }
+                Card(padding: 8) {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
+                        GridRow { Text(""); Text("This week").gridColumnAlignment(.trailing); Text("Week before").gridColumnAlignment(.trailing); Text("") }.font(.caption).foregroundStyle(.secondary).padding(.vertical, 4)
+                        row("Screen stalls", "\(w.now.stalls)", "\(w.before.stalls)", w, w.stalls, w.comparable ? "\(rate(w.now)) per 10 hours, was \(rate(w.before))" : "\(rate(w.now)) per 10 hours")
+                        row("Overloaded", WeekSummary.words(minutes: w.now.overloaded), WeekSummary.words(minutes: w.before.overloaded), w, w.overload, "More waiting than the Mac could do")
+                        row("Audio working too hard", WeekSummary.words(minutes: w.now.audio), WeekSummary.words(minutes: w.before.audio), w, w.audio, "coreaudiod at 80% or more")
+                        row("Typical stage switch", w.now.typicalSwitch.map { "\($0) ms" } ?? "–", w.before.typicalSwitch.map { "\($0) ms" } ?? "–", w, w.stage, "Stage Manager")
+                    }.padding(.horizontal, 8)
+                }
+                if !busiest.isEmpty {
+                    SectionTitle("Worked the hardest", note: "hours of one core")
+                    Card(padding: 8) {
+                        VStack(spacing: 0) {
+                            ForEach(busiest) { s in
+                                HStack { Text(s.name).lineLimit(1); Spacer(); Text(s.coreHours < 10 ? String(format: "%.1f h", s.coreHours) : "\(Int(s.coreHours)) h").monospacedDigit().foregroundStyle(.secondary) }.padding(8)
+                                if s.id != busiest.last?.id { Divider().opacity(0.5) }
+                            }
+                        }
+                    }
+                }
+                Text(happened).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                RepeatCard()
+            } else { ProgressView("Adding up your week…").frame(maxWidth: .infinity, minHeight: 200) }
+        }
+        .task {
+            if let sample {
+                week = WeekSummary(sample, switches: monitor.switches, cores: 16, at: Date())
+                busiest = [("Photo Studio", 31.0), ("Web Browser", 14), ("Cleaner", 8.4)].map { Suspect(id: $0.0, name: $0.0, slowCPU: 0, calmCPU: 0, coreHours: $0.1, peakMemMB: 0, minutes: 0, standsOut: false) }
+                return
+            }
+            week = await monitor.week()
+            busiest = Array(await monitor.lookBack(7 * 86400).suspects.filter { !$0.id.hasPrefix("macos:") && !$0.id.hasPrefix("/System/") && $0.coreHours >= 0.1 }.sorted { $0.coreHours > $1.coreHours }.prefix(5))
+        }
+    }
+
+    private func rate(_ s: WeekSummary.Side) -> String { String(format: "%.1f", s.stallsPer10h) }
+
+    @ViewBuilder private func row(_ title: String, _ now: String, _ before: String, _ w: WeekSummary, _ c: WeekSummary.Change, _ note: String) -> some View {
+        Divider().opacity(0.5)
+        GridRow {
+            VStack(alignment: .leading, spacing: 1) { Text(title); Text(note).font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(now).fontWeight(.semibold).monospacedDigit()
+            Text(w.before.minutes == 0 ? "–" : before).monospacedDigit().foregroundStyle(.secondary)
+            Group {
+                switch c {
+                case .better: Label("Better", systemImage: "arrow.down.right").foregroundStyle(Color.good)
+                case .worse: Label("Worse", systemImage: "arrow.up.right").foregroundStyle(Color.warn)
+                case .same: Text("Same").foregroundStyle(.secondary)
+                case .unknown: Text("")
+                }
+            }.font(.callout).frame(width: 80, alignment: .leading)
+        }.padding(.vertical, 7)
+    }
+
+    private var happened: String {
+        let since = Date().addingTimeInterval(-7 * 86400), week = monitor.events.filter { $0.date > since }
+        let fixes = week.filter { $0.kind == .action }.count, helped = week.filter { $0.kind == .note && $0.title.hasPrefix("Better since then") }.count
+        return "Fixes and changes in the timeline this week: \(fixes)." + (helped > 0 ? " Measured as an improvement afterwards: \(helped)." : "")
+    }
+}
+
+extension EnvironmentValues {
+    /// Made-up history for the pictures.
+    @Entry var sampleHistory: [Vitals]?
 }
 
 // MARK: Background jobs
@@ -450,6 +549,7 @@ private struct SettingsPage: View {
             Section("General") {
                 Toggle("Open at login", isOn: Binding(get: { monitor.opensAtLogin }, set: { let r = monitor.setLogin($0); loginError = r.ok ? nil : r.message; if r.ok, !$0 { monitor.settings.loginDeclined = true } }))
                 if let loginError { Text(loginError).font(.callout).foregroundStyle(Color.bad) }
+                Toggle("Show a summary once a week", isOn: $monitor.settings.weekly)
                 Toggle("Show an alert when a problem lasts or gets serious", isOn: $monitor.settings.notify)
                 Toggle("Show the load next to the menu bar icon", isOn: $monitor.settings.showLoad)
                 Toggle("Open the panel with ⌃⌥⌘D", isOn: $monitor.settings.hotkey)

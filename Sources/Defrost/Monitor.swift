@@ -3,12 +3,13 @@ import DefrostCore
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview = "Overview", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
+    case overview = "Overview", week = "Your week", apps = "Apps", checkup = "Checkup", processes = "Processes", jobs = "Background jobs", caches = "Caches"
     case audio = "Audio", stage = "Stage Manager", displays = "Displays", timeline = "Timeline", settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .overview: "gauge.with.dots.needle.33percent"
+        case .week: "calendar"
         case .apps: "square.grid.2x2"
         case .checkup: "stethoscope"
         case .processes: "list.bullet.rectangle"
@@ -107,7 +108,7 @@ final class Monitor {
     var opensAtLogin = true
     var pending: Pending?
     var page: Page = .overview
-    var settings: Settings { didSet { if settings != oldValue { settingsChanged = Date(); if !settings.autoDefrost || !settings.autoCalm { restoreAutoSlowed() }; store.saveSettings(settings); onSettings?(); refreshTips(); refreshRepeaters() } } }
+    var settings: Settings { didSet { if settings != oldValue { if settings.lastWeekly == oldValue.lastWeekly { settingsChanged = Date() }; if !settings.autoDefrost || !settings.autoCalm { restoreAutoSlowed() }; store.saveSettings(settings); onSettings?(); refreshTips(); refreshRepeaters() } } }
 
     @ObservationIgnored let store: Store
     @ObservationIgnored var cacheRoots = CacheDisk.roots
@@ -116,6 +117,7 @@ final class Monitor {
     @ObservationIgnored var openDashboard: ((Page) -> Void)?
     @ObservationIgnored var notify: ((Issue) -> Void)?
     @ObservationIgnored var notifyGap: ((String, Bool) -> Void)?
+    @ObservationIgnored var notifyWeek: ((WeekSummary) -> Bool)?
     @ObservationIgnored var following: Task<Void, Never>?
     @ObservationIgnored var notifyResult: ((String, String) -> Void)?
     /// Number of our windows on screen. Sampling is faster while someone is looking.
@@ -144,6 +146,7 @@ final class Monitor {
     @ObservationIgnored private var napping: Task<Void, Never>?
     @ObservationIgnored private var lastAuto: [String: Date] = [:]
     @ObservationIgnored var settingsChanged = Date.distantPast
+    @ObservationIgnored private var offering = false
     @ObservationIgnored private var autoSlowed: Set<Int32> = []
     @ObservationIgnored private var minute: [Reading] = []
     @ObservationIgnored private var fencesPerMinute = 0.0
@@ -377,6 +380,26 @@ final class Monitor {
         freezes.add(at: r.date, stalled: fencesPerMinute >= engine.limits.fencesPerMinute, rows: top)
         minute = []; appMinute = [:]; appLooks = 0
         refreshRepeaters()
+        offerWeek()
+    }
+
+    // MARK: Your week
+
+    func week() async -> WeekSummary {
+        WeekSummary(await store.vitals(since: Date().addingTimeInterval(-14 * 86400)).all, switches: switches, cores: reading?.cores ?? ProcessInfo.processInfo.activeProcessorCount, at: Date())
+    }
+
+    /// Once a week, and only while nothing else is going on.
+    private func offerWeek() {
+        guard store.writes, settings.weekly else { return }
+        guard settings.lastWeekly != nil else { settings.lastWeekly = Date(); return }
+        guard issues.isEmpty, WeekSummary.due(last: settings.lastWeekly, now: Date()), !offering else { return }
+        offering = true
+        Task {
+            let w = await week()
+            if notifyWeek?(w) == true { settings.lastWeekly = Date() }
+            offering = false
+        }
     }
 
     func lookBack(_ seconds: Double) async -> (slow: Int, calm: Int, suspects: [Suspect]) {
@@ -390,7 +413,7 @@ final class Monitor {
     func log(_ kind: TimelineEvent.Kind, _ title: String, _ detail: String, at date: Date = Date(), app: String? = nil) {
         let e = TimelineEvent(date: date, kind: kind, title: title, detail: detail, app: app)
         events.insert(e, at: (events.lastIndex { $0.date <= date } ?? -1) + 1)
-        if events.count > 500 { events.removeFirst(events.count - 500) }
+        if events.count > Store.eventLimit { events.removeFirst(events.count - Store.eventLimit) }
         store.append(e, to: "events.jsonl")
     }
 
@@ -403,7 +426,8 @@ final class Monitor {
 
     func refreshRepeaters() {
         let byName = Dictionary(apps.map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
-        let all = events.filter { $0.kind == .problem }.compactMap { e -> Offense? in
+        let since = Date().addingTimeInterval(-7 * 86400)
+        let all = events.reversed().prefix { $0.date > since }.filter { $0.kind == .problem }.compactMap { e -> Offense? in
             if let r = Offense.read(title: e.title) { return (e.app ?? byName[r.name]).map { Offense(date: e.date, app: $0, name: r.name, kind: r.kind) } }
             return e.app.map { Offense(date: e.date, app: $0, name: appName($0), kind: .stall) }
         }
@@ -508,6 +532,7 @@ final class Monitor {
         case .showApps: openDashboard?(.apps)
         case .showProcesses: openDashboard?(.processes)
         case .showCaches: openDashboard?(.caches)
+        case .showWeek: openDashboard?(.week)
         case .showStorage: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
         case .showAudio: openDashboard?(.audio)
         case .showStage: openDashboard?(.stage)
@@ -569,7 +594,7 @@ final class Monitor {
                 let got = await AudioProbe.setRate(uid: uid, to: 48_000)
                 r = got == 48_000 ? ActionResult(ok: true, message: "\(name) now runs at 48 kHz.")
                     : ActionResult(ok: false, message: "\(name) didn't accept 48 kHz. Change it in Loopback instead.")
-            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches: r = ActionResult(ok: true, message: "")
+            case .calmHeavyJobs, .openAtLogin, .slowApp, .keepSlow, .showLoginItems, .showApps, .showProcesses, .showAudio, .showStage, .showDisplays, .showStorage, .showCaches, .showWeek: r = ActionResult(ok: true, message: "")
             }
             busy.remove(fix)
             finish(fix.info.title, r)

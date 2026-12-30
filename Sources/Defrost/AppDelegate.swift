@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         monitor.notify = { [weak self] in self?.alerts?.post($0) }
         monitor.notifyResult = { [weak self] in self?.alerts?.post(result: $0, $1) }
         monitor.notifyGap = { [weak self] in self?.alerts?.post(gap: $0, offerLogin: $1) }
+        monitor.notifyWeek = { [weak self] in self?.alerts?.post(week: $0) ?? false }
         monitor.onStatus = { [weak self] in self?.drawStatus() }
         monitor.onSettings = { [weak self] in self?.applySettings() }
         monitor.openDashboard = { [weak self] in self?.showDashboard($0) }

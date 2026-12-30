@@ -179,6 +179,9 @@ public enum LogParser {
 public struct Vitals: Sendable {
     public var date: Date
     public var load1 = 0.0, windowServer = 0.0, coreaudiod = 0.0, fences = 0.0, pings = 0.0, overloads = 0.0, swapMB = 0.0
+    public init(date: Date, load1: Double = 0, windowServer: Double = 0, coreaudiod: Double = 0, fences: Double = 0) {
+        self.date = date; self.load1 = load1; self.windowServer = windowServer; self.coreaudiod = coreaudiod; self.fences = fences
+    }
 
     public static func parse(_ line: Substring) -> Vitals? {
         let f = line.split(separator: " ")

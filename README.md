@@ -1,5 +1,7 @@
 # Defrost
 
+[![Tests](https://github.com/macmus82/defrost/actions/workflows/test.yml/badge.svg)](https://github.com/macmus82/defrost/actions/workflows/test.yml)
+
 **A macOS menu bar app that finds whatever is slowing your Mac down, says why in plain words, and fixes it in a click or two.**
 
 Activity Monitor gives you a long list of processes and leaves the rest to you. Defrost adds up each app with all its helpers, tells you which one is the problem and why, and offers the mildest fix that helps.
@@ -7,7 +9,7 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **It judges every app by the same rules.** There is no list of known offenders.
 - **Nothing happens behind your back.** The Defrost button shows a plan, and you tick what should happen. It acts by itself only if you switch that on, and notes everything it did.
 - **Nothing leaves your Mac.** There is no network code in it, no account and no analytics.
-- **Light:** a little over 1% of one core and 30 MB in the background, measured on an M4 Max.
+- **Light:** about 1.4% of one core and 30 MB in the background, measured on an M4 Max.
 
 | When your Mac struggles | The plan |
 |---|---|
@@ -23,7 +25,7 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 | **The whole Mac** | Load, memory pressure, swap, heat, free disk space, window drawing |
 | **Audio** | `coreaudiod`, audio dropouts, virtual devices running at needlessly high sample rates, and the Rogue Amoeba helper if you have it |
 | **Stage Manager** | How long every switch takes: typical, slow, worst |
-| **The past** | Which programs were busier in the minutes when the Mac was slow, over 24 hours or 7 days |
+| **The past** | Which programs were busier in the minutes when the Mac was slow, over 24 hours or 7 days. Charts of load, stalls, drawing and audio go back 14 days |
 | **Caches** | How much space every app and developer tool keeps in caches, how it grew, and what is in use right now. Measured every 6 hours |
 | **Checkup** | Crash and overuse reports from macOS, background jobs, Intel apps, system extensions, uptime |
 
@@ -39,6 +41,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Name the likely cause of a stalled screen**, with the evidence: an app that stopped answering, one that crowds out the rest, or one that was busy in most of the last stalls but rarely otherwise. When nothing points to one app, it says that instead of guessing.
 - **Deal with repeat offenders for good:** an app that was the problem three times in a week, on more than one day, gets one question: keep it slow in the background from now on, turn off its background job, or leave it alone.
 - **Interrupt you only when it matters:** a problem that comes and goes counts as one, and a warning shows up when it lasts. Serious ones show up right away.
+- **Sum up your week:** screen stalls, time overloaded, audio trouble and stage switches next to the week before, and which apps worked the hardest. A short note comes once a week, and you can turn it off.
+- **Search what happened:** the timeline keeps up to 90 days of problems, fixes and changes.
 - **Open at login**, if you say yes. When it wasn't running for a while, it tells you from when to when.
 - **Pause, quit or restart** an app or a process. Pausing can be undone too.
 - **Keep an app slow** whenever it isn't in front.
@@ -50,6 +54,8 @@ Activity Monitor gives you a long list of processes and leaves the rest to you. 
 - **Defrost automatically**, off by default: slows heavy background jobs while the Mac is overloaded or hot, and restarts a stuck audio helper. You can set quiet hours in which it does nothing. Two extras are off until you add them:
   - **Caches:** cleared at most once a day, when the Mac is calm and enough can go (10 GB unless you change it), or when the disk is nearly full.
   - **Memory:** when it's tight, background helpers that hold a lot of it are asked to quit and opened again. Apps with a Dock icon are left alone.
+
+![Your week page: this week next to the week before, and the apps that worked the hardest](docs/page-week-sample.png)
 
 ![Caches page: a chart of the total size, then each app and tool with its size and a tick box](docs/page-caches-sample.png)
 
@@ -96,18 +102,20 @@ Defrost stores its settings and history in `~/Library/Application Support/Defros
 
 ## Works with FreezeWatch
 
-[FreezeWatch](https://github.com/macmus82/freezewatch) is a separate set of scripts that logs what your Mac is doing every minute. If it's installed, Defrost uses its logs for older history and adds a "Mark lag" button. Defrost works without it.
+[FreezeWatch](https://github.com/macmus82/freezewatch) is a separate set of scripts that logs what your Mac is doing every minute. Defrost keeps its own history and doesn't need it. If it's installed, Defrost uses its logs to fill the times it wasn't running itself, and adds a "Mark lag" button.
 
 ## Working on it
 
 ```bash
-swift test                                                       # parsing, grouping, caches, warning rules, safety policy
+swift test                                                       # parsing, grouping, caches, warning rules, weekly summary, safety policy
 scripts/build.sh                                                 # builds build/Defrost.app
 build/Defrost.app/Contents/MacOS/Defrost --selftest              # tries every control on throwaway processes
 build/Defrost.app/Contents/MacOS/Defrost --snapshot <folder>     # draws every screen to image files
 build/Defrost.app/Contents/MacOS/Defrost --restart-screenshots   # the same as the button
 open -n build/Defrost.app --args --measure <file>                # measures caches; stops at a folder if macOS asks for permission
 ```
+
+GitHub runs the unit tests and builds the app on every push. The self-test needs a real desktop, so it runs only by hand.
 
 `Sources/DefrostCore` holds the logic, without side effects. `Sources/Defrost` holds the app: reading the system, acting on it, and the interface. The self-test never touches your own apps, caches, audio or displays. The pictures it draws of live pages show your real apps; only the ones with `sample` in the name are made up.
 

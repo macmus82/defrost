@@ -249,6 +249,9 @@ public struct Suspect: Identifiable, Hashable, Sendable {
     public var minutes: Int
     /// Clearly busier when the Mac was slow. A lead, not proof.
     public var standsOut: Bool
+    public init(id: String, name: String, slowCPU: Double, calmCPU: Double, coreHours: Double, peakMemMB: Double, minutes: Int, standsOut: Bool) {
+        self.id = id; self.name = name; self.slowCPU = slowCPU; self.calmCPU = calmCPU; self.coreHours = coreHours; self.peakMemMB = peakMemMB; self.minutes = minutes; self.standsOut = standsOut
+    }
 }
 
 public enum LookBack {

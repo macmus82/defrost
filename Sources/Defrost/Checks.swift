@@ -209,7 +209,10 @@ enum SelfTest {
         let ranked = LookBack.rank(history)
         if history.count < 30 { skip("ranks the last 24 hours", "only \(history.count) minutes recorded so far") }
         else { check("ranks the last 24 hours", !ranked.suspects.isEmpty, "\(ranked.slow) slow of \(ranked.slow + ranked.calm) minutes, first: \(ranked.suspects.first?.name ?? "")") }
-        let past = await monitor.store.vitals(since: Date().addingTimeInterval(-86400))
+        let recorded = await monitor.store.vitals(since: Date().addingTimeInterval(-14 * 86400)), week = await monitor.week()
+        if recorded.all.isEmpty { skip("adds up the week", "nothing recorded yet") }
+        else { check("adds up the week", week.now.minutes > 0 && zip(recorded.all, recorded.all.dropFirst()).allSatisfy { $0.date <= $1.date }, "\(week.headline). \(week.line)") }
+        let past = await monitor.store.freezeWatchVitals(since: Date().addingTimeInterval(-86400))
         let t0 = Date(), freezes = await monitor.store.freezeHistory()
         check("reads which apps were busy in past stalls", true, "\(freezes.count) stalls in 7 days, read in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
         if FileManager.default.fileExists(atPath: Store.freezeWatch.path) { check("reads FreezeWatch history", !past.isEmpty, "\(past.count) minutes") }
@@ -363,6 +366,11 @@ enum Snapshots {
         bad.opensAtLogin = false; bad.lastFix = FollowUp(fix: "Calm heavy jobs", verdict: .better, text: "Load went from 148 to 31.")
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(bad), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-after-fix.png"), dark: true)
         bad.opensAtLogin = true; bad.lastFix = nil
+        let two = twoWeeks()
+        await save(PageView(page: .week).environment(\.sampleHistory, two).background(Color(nsColor: .windowBackgroundColor)).environment(stallDay()), CGSize(width: 820, height: 760), folder.appending(path: "page-week-sample.png"), dark: true)
+        await save(ScrollView { TimelinePage(search: "stalled wind").padding(20) }.background(Color(nsColor: .windowBackgroundColor)).environment(live), CGSize(width: 820, height: 700), folder.appending(path: "page-timeline-search.png"), dark: true)
+        let summary = WeekSummary(two, switches: [], cores: 16, at: Date())
+        await save(BannerView(severity: .ok, title: "Your week: \(summary.headline.lowercased())", detail: summary.line, fix: .showWeek, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample-week.png"), dark: true)
         let stalling = stallDay()
         await save(PanelView().background(Color(nsColor: .windowBackgroundColor)).environment(stalling), CGSize(width: 400, height: 0), folder.appending(path: "panel-sample-cause.png"), dark: true)
         await save(BannerView(severity: .tip, title: "I wasn't watching for a while", detail: "Defrost wasn't open from Mon 16:07 to Tue 13:55, so nothing was noticed or recorded then.", fix: .openAtLogin, act: {}, dismiss: {}), CGSize(width: 350, height: 0), folder.appending(path: "alert-sample-gap.png"), dark: true)
@@ -410,6 +418,14 @@ enum Snapshots {
         return m
     }
 
+    /// Eight hours a day, with fewer stalls in the second week.
+    private static func twoWeeks() -> [Vitals] {
+        (0..<14).flatMap { d in (0..<480).map { m in
+            let bad = d < 7 ? 120 : 240
+            return Vitals(date: Date().addingTimeInterval(Double(d - 14) * 86400 + Double(m) * 60 + 60), load1: m % 480 < (d < 7 ? 40 : 15) ? 60 : 8, windowServer: 50, coreaudiod: m % 100 == 0 ? 90 : 8, fences: m % bad == 60 ? 150 : 0)
+        } }
+    }
+
     /// A Mac that is mostly fine, with a stall that has a likely cause and an app that keeps coming back.
     private static func stallDay() -> Monitor {
         let m = Monitor(store: Store(writes: false)), r = { var r = Reading(date: Date()); r.cores = 16; r.ramMB = 49152; r.load1 = 6; r.memFree = 62; r.windowServer = 58; r.coreaudiod = 6; r.windows = 240; r.gpu = 22; return r }()
@@ -431,7 +447,7 @@ enum Snapshots {
         w.isReleasedWhenClosed = false
         w.contentView = host
         w.setContentSize(size.height > 0 ? size : host.fittingSize)
-        try? await Task.sleep(for: .seconds(size.height > 900 ? 3 : 1))
+        try? await Task.sleep(for: .seconds(size.height > 900 || url.lastPathComponent.contains("week") ? 4 : 1))
         host.layoutSubtreeIfNeeded()
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)

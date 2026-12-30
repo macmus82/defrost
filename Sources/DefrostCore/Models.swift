@@ -134,7 +134,7 @@ public enum Fix: Hashable, Codable, Sendable {
     case turnOffJob(label: String, name: String)
     case restartApp(key: String, name: String), slowApp(key: String, name: String)
     case setRate48(uid: String, name: String)
-    case showApps, showProcesses, showAudio, showStage, showDisplays, showStorage, showCaches
+    case showApps, showProcesses, showAudio, showStage, showDisplays, showStorage, showCaches, showWeek
 }
 
 public struct Issue: Identifiable, Hashable, Sendable {
